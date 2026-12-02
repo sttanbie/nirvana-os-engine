@@ -1,6 +1,6 @@
 # ─────────────────────────────────────────────────────────────────────
 # Capability Block — snippet para colar dentro de capabilities[] em squad.yaml
-# Squad Protocol v5 §22 / v6 §29-§33. Schema: capability.schema.json (generated).
+# SQUAD_PROTOCOL_V6.md §22, §29-§33. Schema: capability.schema.json (generated).
 # ─────────────────────────────────────────────────────────────────────
 
   - id: {{CAPABILITY_ID}}
@@ -24,6 +24,11 @@
         formats: [text, markdown]           # opcional, hint p/ runtime
         required: true
         description: "{{INPUT_DESCRIPTION}}"
+        # Intake (SQUAD_PROTOCOL_V6.md §22.12), optional: a question the orchestrator
+        # asks the user before dispatch when the request does not answer it.
+        # ask: "Which format do you want: an interactive HTML page, a printable PDF, or a narrated video?"
+        # options: [html, pdf, video]       # strings or { value, label }
+        # default: html                     # used when nobody can be asked; one of options
 
     outputs:
       - name: {{OUTPUT_NAME}}
@@ -36,7 +41,7 @@
       - read
       - write
       - web_search
-    # ^^^ semantic tool names (Squad v4 §10.7). Adapter traduz para nomes nativos.
+    # ^^^ semantic tool names (SQUAD_PROTOCOL_V6.md §10.7). Adapter traduz para nomes nativos.
 
     invoke:
       type: workflow                        # workflow | task | agent

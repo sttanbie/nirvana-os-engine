@@ -11,6 +11,7 @@
 #   nrv use-squads "<brief>"              → route forcing squad-first preference
 #   nrv find "<query>"                    → dry-run capability discovery
 #   nrv validate <kind> <slug|path>       → admission gate (squad|business|mind-clone); bare = deprecated doctor alias
+#   nrv evidence <kind> <slug> | --all    → what is proven about an entity, one kind of proof at a time (read-only)
 #   nrv migrate <slug> --to 6 [--apply]   → convert a squad to Squad Protocol 6.0 (dry-run by default)
 #   nrv index                             → re-index squads + businesses
 #   nrv deps [scan|adopt|link|install|env] → the one home every dependency installs into (~/.nirvana)
@@ -140,11 +141,19 @@ case "$cmd" in
     exec "$BUN_BIN" "$SKILLS/harness/scripts/route.ts" "$@" --prefer business ;;
   use-squads|squad|squads)
     exec "$BUN_BIN" "$SKILLS/harness/scripts/route.ts" "$@" --prefer squad ;;
+  decide)
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/decide.ts" "$@" ;;
   find)
     exec "$BUN_BIN" "$SKILLS/harness/scripts/find.ts" "$@" ;;
   validate|verify)
     # the admission gate; bare `nrv validate` still runs the doctor with a deprecation notice
     exec "$BUN_BIN" "$SKILLS/_shared/scripts/verify.ts" "$@" ;;
+  evidence)
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/evidence.ts" "$@" ;;
+  intake)
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/intake.ts" "$@" ;;
+  media)
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/media.ts" "$@" ;;
   watch|tail)
     exec "$BUN_BIN" "$SKILLS/harness/scripts/watch.ts" "$@" ;;
   watch-fs|fswatch)
@@ -171,8 +180,8 @@ case "$cmd" in
     # nrv uninstall --engine   → remove the engine (skills+CLI+links+hooks); keeps content
     # nrv uninstall --hooks    → remove only the audit hooks
     if [[ -n "${1:-}" && "${1:0:1}" != "-" ]]; then
-      # Pack pago (Trilha A: ~/.nirvana/packs/<slug>.json) tem precedência sobre
-      # o asset registry (Trilha B), e --kind=pack força.
+      # A paid pack (Track A: ~/.nirvana/packs/<slug>.json) takes precedence over
+      # the asset registry (Track B), and --kind=pack forces it.
       if [ -f "$HOME/.nirvana/packs/${1}.json" ] || [[ " $* " == *" --kind=pack "* ]]; then
         exec "$BUN_BIN" "$SKILLS/_shared/scripts/uninstall-pack.ts" "$@"
       fi
@@ -232,8 +241,10 @@ case "$cmd" in
     esac ;;
   dispatch)
     exec "$BUN_BIN" "$SKILLS/harness/scripts/dispatch.ts" "$@" ;;
-  team)
-    exec "$BUN_BIN" "$SKILLS/harness/scripts/chain.ts" "$@" ;;
+  brief)
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/brief.ts" "$@" ;;
+  cards)
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/cards.ts" "$@" ;;
   audit-where)
     exec "$BUN_BIN" "$SKILLS/harness/scripts/audit-where.ts" "$@" ;;
   audit-tail)
@@ -246,6 +257,10 @@ case "$cmd" in
     exec "$BUN_BIN" "$SKILLS/harness/scripts/revise.ts" "$@" ;;
   run-track)
     exec "$BUN_BIN" "$SKILLS/harness/scripts/run-track.ts" "$@" ;;
+  job|jobs)
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/job.ts" "$@" ;;
+  mcp)
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/mcp.ts" "$@" ;;
   multi-target|mt)
     exec "$BUN_BIN" "$SKILLS/harness/scripts/multi-target.ts" "$@" ;;
   supervisor)
@@ -254,7 +269,7 @@ case "$cmd" in
     exec "$BUN_BIN" "$SKILLS/harness/scripts/clean-project.ts" "$@" ;;
   update|self-update|upgrade)
     # nrv update            → atualiza o ENGINE (git pull / re-fetch do release)
-    # nrv update <slug>     → atualiza um PACK pago instalado (--check só compara)
+    # nrv update <slug>     → updates an installed paid PACK (--check only compares)
     if [[ -n "${1:-}" && "${1:0:1}" != "-" ]]; then
       exec "$BUN_BIN" "$SKILLS/_shared/scripts/update-pack.ts" "$@"
     fi
@@ -274,6 +289,8 @@ case "$cmd" in
       shift; exec "$BUN_BIN" "$SKILLS/harness/scripts/audit-tail.ts" "$@"
     fi
     exec "$BUN_BIN" "$SKILLS/harness/scripts/audit-view.ts" "$@" ;;
+  seal)
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/seal.ts" "$@" ;;
   search)
     exec "$BUN_BIN" "$SKILLS/harness/scripts/search.ts" "$@" ;;
   export)
@@ -312,6 +329,12 @@ case "$cmd" in
     exec "$BUN_BIN" "$SKILLS/_shared/scripts/inspect-clone.ts" "$@" ;;
   find-clone|clone-find|find-mind-clone)
     exec "$BUN_BIN" "$SKILLS/_shared/scripts/find-clone.ts" "$@" ;;
+  team|teams)
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/team.ts" "$@" ;;
+  bot|bots)
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/bot.ts" "$@" ;;
+  performance|perf)
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/performance.ts" "$@" ;;
 
   changes|surface)
     exec "$BUN_BIN" "$SKILLS/_shared/scripts/nirvana-changes.ts" "$@" ;;

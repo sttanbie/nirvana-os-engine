@@ -31,11 +31,28 @@ if (!process.env.NIRVANA_STATE_DB) {
   process.env.NIRVANA_STATE_DB = path.join(process.env.HARNESS_LOGS_DIR!, "state.db");
 }
 
-// And the run ledger. Every claude run now records its session's cumulative
-// cost there (claude-session-cost.ts), so a test that does not pin the ledger
-// would write into the user's ~/.nirvana/run-ledger.sqlite.
+// And the run ledger, whose run-signals live beside it. A test that opens its
+// ledger at a temp path still gets its signals from this resolution, not from
+// the handle, so every terminal run it marked landed in the user's
+// ~/.nirvana/run-signals: run_a.json, run_glance.json and a pile of
+// `"trace_id":"t"` withheld runs, all fixtures.
 if (!process.env.NIRVANA_RUN_LEDGER_DB) {
   process.env.NIRVANA_RUN_LEDGER_DB = path.join(process.env.HARNESS_LOGS_DIR!, "run-ledger.sqlite");
+}
+
+// And the squads' state (verify.json, activated.json). It is a variable and not
+// a floor because the paths.js a test loads is the INSTALLED one when the engine
+// is installed (bun-helpers.ts), and only the environment reaches both copies:
+// a gate run on a fixture squad named my-squad kept rewriting the owner's
+// ~/.nirvana/squads-state/my-squad/verify.json.
+if (!process.env.NIRVANA_STATE_DIR) {
+  process.env.NIRVANA_STATE_DIR = path.join(process.env.HARNESS_LOGS_DIR!, "squads-state");
+}
+
+// And the library's gap log (clone-gaps.ts): a fixture seat that writes its
+// own card must not land in the owner's ~/.nirvana/state/clone-gaps.jsonl.
+if (!process.env.NIRVANA_CLONE_GAPS) {
+  process.env.NIRVANA_CLONE_GAPS = path.join(process.env.HARNESS_LOGS_DIR!, "clone-gaps.jsonl");
 }
 
 // The LLM judge runs by default on report deliverables, through whatever
@@ -44,6 +61,79 @@ if (!process.env.NIRVANA_RUN_LEDGER_DB) {
 // runs the heuristics. A test that exercises the judge sets its own value.
 if (process.env.NIRVANA_JUDGE_ENABLED === undefined) process.env.NIRVANA_JUDGE_ENABLED = "false";
 
+// The HTML layout check starts a real browser; a test that gates an HTML file
+// is not about layout. A test that exercises the check sets its own value.
+if (process.env.NIRVANA_HTML_LAYOUT === undefined) process.env.NIRVANA_HTML_LAYOUT = "0";
+
+// The performance profile the installer recorded in the user's global config
+// moves effort, the context ceiling and the review policy at once; under test
+// the engine defaults hold. A test that exercises a profile sets its own.
+if (process.env.NIRVANA_PROFILE === undefined) process.env.NIRVANA_PROFILE = "none";
+
+// Host detection walks the process tree when no session marker is set, and a
+// test is a descendant of whatever CLI started the suite. A test that exercises
+// the walk injects its own process lookup.
+if (process.env.NRV_HOST_ANCESTRY === undefined) process.env.NRV_HOST_ANCESTRY = "0";
+
 if (!process.env.NIRVANA_AUDIT_KEY) {
   process.env.NIRVANA_AUDIT_KEY = path.join(process.env.HARNESS_LOGS_DIR!, "audit-key");
+}
+
+// TypeSafe's Jev is on wherever the owner keeps a TYPESAFE_API_KEY (~/.env is
+// one of the places it is read from), and every dispatch test would then send
+// its request text to TypeSafe and pay for it. Off for the suite, and the
+// endpoint points at a closed local port so a call that slips through fails
+// here instead of leaving the machine. A test that exercises the Jev sets both.
+if (process.env.NIRVANA_ROUTING_JEV === undefined) process.env.NIRVANA_ROUTING_JEV = "off";
+if (process.env.TYPESAFE_ENDPOINT === undefined) process.env.TYPESAFE_ENDPOINT = "http://127.0.0.1:9/v1/systemone";
+
+// And the decision models: the owner's machine may hold real API keys, and no
+// test may spend them. A test that exercises a provider passes it explicitly
+// with a fake fetch.
+if (!process.env.NIRVANA_DECISION_PROVIDER) process.env.NIRVANA_DECISION_PROVIDER = "off";
+
+// A dispatch or a revision a test runs to its end would otherwise put a
+// desktop notification on the developer's screen. A test that exercises the
+// notice builds its command and never spawns it. The dispatches a test spawns
+// with the NIRVANA_ variables stripped are covered by NODE_ENV=test, which
+// `bun test` sets and finish-notice.ts reads.
+if (process.env.NIRVANA_NOTIFY_ON_FINISH === undefined) process.env.NIRVANA_NOTIFY_ON_FINISH = "off";
+
+// And Orca's bots. `nrv dispatch`, `nrv init`, `nrv doctor` and `nrv setup`
+// prepare every bot under ~/.orca/bots on their own, so a test that runs any of
+// them wrote the engine's note into the owner's real bots. A test that
+// exercises the bots names its own home or sets its own value.
+if (process.env.NIRVANA_ORCA_BOTS_DIR === undefined) {
+  process.env.NIRVANA_ORCA_BOTS_DIR = path.join(process.env.HARNESS_LOGS_DIR!, "orca-bots");
+}
+// And Hermes Agent's profiles: `nrv team sync --host hermes` writes a profile's
+// SOUL.md and `profile.yaml`, and with --create runs `hermes profile create`.
+if (process.env.NIRVANA_HERMES_HOME === undefined) {
+  process.env.NIRVANA_HERMES_HOME = path.join(process.env.HARNESS_LOGS_DIR!, "hermes");
+}
+// And the engine's record of the Hermes profiles it repaired.
+if (process.env.NIRVANA_HERMES_STATE === undefined) {
+  process.env.NIRVANA_HERMES_STATE = path.join(process.env.HARNESS_LOGS_DIR!, "hermes-clean-profiles.json");
+}
+// The same for OpenMausBot's bots under ~/.openmausbot.
+if (process.env.NIRVANA_OPENMAUSBOT_DIR === undefined) {
+  process.env.NIRVANA_OPENMAUSBOT_DIR = path.join(process.env.HARNESS_LOGS_DIR!, "openmausbot");
+}
+// And OpenBot's agents under ~/OpenBot, with the engine's record of them and
+// the app's database it reads names from.
+if (process.env.NIRVANA_OPENBOT_DIR === undefined) {
+  process.env.NIRVANA_OPENBOT_DIR = path.join(process.env.HARNESS_LOGS_DIR!, "openbot");
+}
+if (process.env.NIRVANA_OPENBOT_STATE === undefined) {
+  process.env.NIRVANA_OPENBOT_STATE = path.join(process.env.HARNESS_LOGS_DIR!, "openbot-state.json");
+}
+if (process.env.NIRVANA_OPENBOT_DB === undefined) {
+  process.env.NIRVANA_OPENBOT_DB = path.join(process.env.HARNESS_LOGS_DIR!, "openbot.db");
+}
+if (process.env.NIRVANA_OPENBOT_AUTOMATION_DIR === undefined) {
+  process.env.NIRVANA_OPENBOT_AUTOMATION_DIR = path.join(process.env.HARNESS_LOGS_DIR!, "openbot-automation");
+}
+// And the job store every `nrv dispatch` records itself in (job-store.ts).
+if (process.env.NIRVANA_JOB_DB === undefined) {
+  process.env.NIRVANA_JOB_DB = path.join(process.env.HARNESS_LOGS_DIR!, "jobs.sqlite");
 }

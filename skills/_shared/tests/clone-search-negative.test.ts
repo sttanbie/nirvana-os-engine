@@ -50,7 +50,7 @@ afterAll(restoreScopeOverride);
 
 // Out-of-domain briefs: no clone in the library owns this vocabulary. Every
 // returned hit must carry below_gate=true, so injection consumers
-// (team-orchestrator squadCloneInjection, employee-prompt resolveClonesByPriority)
+// (squad-exec squadCloneInjection)
 // inject NOTHING and fall through to "PADRÃO — nenhum clone útil".
 const OUT_OF_DOMAIN = [
   "consertar a bomba hidráulica do trator",
@@ -58,6 +58,10 @@ const OUT_OF_DOMAIN = [
   "qual o melhor pneu para caminhonete andar na lama",
   "trocar a resistência do chuveiro que parou de esquentar",
   "adestrar um filhote de pastor alemão a não puxar a guia",
+  // 2026-11-24: the library has no chef or restaurateur; the top hits were a
+  // sales-funnel marketer and two frontend designers.
+  "chef and menu creation",
+  "restaurant hospitality operator",
 ];
 
 // In-domain sanity: the gate must NOT starve legitimate need-phrased briefs

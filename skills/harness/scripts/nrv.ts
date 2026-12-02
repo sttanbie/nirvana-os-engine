@@ -52,8 +52,12 @@ switch (cmd) {
     runScript(join(H, "route.ts"), [...rest, "--prefer", "business"]);
   case "use-squads": case "squad": case "squads":
     runScript(join(H, "route.ts"), [...rest, "--prefer", "squad"]);
+  case "decide": runScript(join(H, "decide.ts"), rest);
   case "find": runScript(join(H, "find.ts"), rest);
   case "validate": case "verify": runScript(join(S, "verify.ts"), rest);
+  case "evidence": runScript(join(H, "evidence.ts"), rest);
+  case "intake": runScript(join(H, "intake.ts"), rest);
+  case "media": runScript(join(H, "media.ts"), rest);
   case "watch": case "tail": runScript(join(H, "watch.ts"), rest);
   case "watch-fs": case "fswatch": runScript(join(H, "watch-fs.ts"), rest);
   case "index": runScript(join(H, "index.ts"), rest);
@@ -102,12 +106,15 @@ switch (cmd) {
   }
   case "audit-where": runScript(join(H, "audit-where.ts"), rest);
   case "audit-tail": runScript(join(H, "audit-tail.ts"), rest);
-  case "team": runScript(join(H, "chain.ts"), rest);
+  case "brief": runScript(join(H, "brief.ts"), rest);
+  case "cards": runScript(join(H, "cards.ts"), rest);
   case "dispatch": runScript(join(H, "dispatch.ts"), rest);
   case "run": case "autopilot": runScript(join(H, "dispatch.ts"), [...rest, "--exec"]);
   case "auto": runScript(join(H, "dispatch.ts"), [...rest, "--exec", "--auto"]);
   case "revise": runScript(join(H, "revise.ts"), rest);
   case "run-track": runScript(join(H, "run-track.ts"), rest);
+  case "job": case "jobs": runScript(join(H, "job.ts"), rest);
+  case "mcp": runScript(join(H, "mcp.ts"), rest);
   case "multi-target": case "mt": runScript(join(H, "multi-target.ts"), rest);
   case "supervisor": runScript(join(H, "supervisor.ts"), rest);
   case "clean": case "clean-project": case "purge": runScript(join(H, "clean-project.ts"), rest);
@@ -117,6 +124,7 @@ switch (cmd) {
   }
   case "update-check": runScript(join(H, "update-check.ts"), rest.length ? rest : ["--status"]);
   case "pack": runScript(join(H, "pack.ts"), rest);
+  case "seal": runScript(join(SKILLS, "harness", "scripts", "seal.ts"), rest);
   case "audit-view": case "audit": {
     if (rest[0] === "emit") runScript(join(H, "audit-emit.ts"), rest.slice(1));
     // The 0.13.0 notes said `nrv audit where` / `nrv audit tail`; the CLI only
@@ -144,6 +152,9 @@ switch (cmd) {
   case "list-clones": case "clones-list": case "list-mind-clones": case "mind-clones": runScript(join(S, "list-clones.ts"), rest);
   case "inspect-clone": case "clone-inspect": case "inspect-mind-clone": runScript(join(S, "inspect-clone.ts"), rest);
   case "find-clone": case "clone-find": case "find-mind-clone": runScript(join(S, "find-clone.ts"), rest);
+  case "team": case "teams": runScript(join(SKILLS, "harness", "scripts", "team.ts"), rest);
+  case "bot": case "bots": runScript(join(SKILLS, "harness", "scripts", "bot.ts"), rest);
+  case "performance": case "perf": runScript(join(H, "performance.ts"), rest);
   case "changes": case "surface": runScript(join(S, "nirvana-changes.ts"), rest);
   case "validate-starter": case "starter-validate": runScript(join(process.env.NIRVANA_PACKS_DIR ?? join(HOME, "nirvana-packs"), "scripts", "validate-starter.ts"), rest);
   case "license": case "verify-license": case "whoami": runScript(join(S, "license.ts"), rest);

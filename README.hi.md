@@ -43,7 +43,7 @@ Nirvana-OS एक Bun-नेटिव, रनटाइम-अज्ञेय म
 
 | स्तंभ | यह क्या है | यह कहाँ रहता है |
 |---|---|---|
-| **कंपनियाँ (businesses)** | कर्मचारियों (सीटों) के संगठन चार्ट वाले संगठन। डिस्पैच की गई कंपनी अपनी सीटें चलाती है, जो squads को बुलाती हैं और mind-clones को चैनल करती हैं | `~/businesses/` |
+| **कंपनियाँ (businesses)** | संगठन चार्ट वाले संगठन। डिस्पैच की गई कंपनी एक अकेले एजेंट के रूप में चलती है जो उसकी सीटों की भूमिका निभाता है, squads को उनके कार्ड के ज़रिए इस्तेमाल करता है और mind-clones को चैनल करता है | `~/businesses/` |
 | **Squads** | पोर्टेबल एजेंट टीमें, जिनमें एजेंट, tasks और workflows हैं जिन्हें डिस्पैच किया गया एजेंट अपनी पद्धति के रूप में अपनाता है | `~/squads/` |
 | **Mind-clones** | पाँच परतों में पर्सोना DNA, ताकि एक एजेंट किसी ख़ास विशेषज्ञ की पद्धति से सोचे और लिखे | `~/businesses/_library/dna/` |
 
@@ -51,14 +51,14 @@ Nirvana-OS एक Bun-नेटिव, रनटाइम-अज्ञेय म
 
 ## इंस्टॉल
 
-इस पेज के ऊपर दी गई एक-लाइन कमांड चलाएँ: macOS, Linux और WSL पर `bash` वाली लाइन, Windows पर PowerShell वाली लाइन। Node की ज़रूरत नहीं है। अगर [Bun](https://bun.sh) नहीं है, तो इंस्टॉलर उसे बिना sudo और बिना एडमिन अधिकारों के आपके यूज़र फ़ोल्डर (`~/.bun`) में रख देता है और आगे बढ़ता है।
+यह README 0.19.6 के बारे में है, जो मौजूदा **स्टेबल** release है और जिसे इस पेज के ऊपर दी गई एक-लाइन कमांड इंस्टॉल करती है। Node की ज़रूरत नहीं है। अगर [Bun](https://bun.sh) नहीं है, तो दोनों में से कोई भी इंस्टॉलर उसे बिना sudo और बिना एडमिन अधिकारों के आपके यूज़र फ़ोल्डर (`~/.bun`) में रख देता है और आगे बढ़ता है।
 
 चलाने से पहले:
 
 - **macOS:** कुछ तैयार नहीं करना है।
 - **Windows (PowerShell):** कुछ तैयार नहीं करना है, और एडमिन अधिकारों की ज़रूरत नहीं।
 - **Linux (Ubuntu):** `sudo apt update && sudo apt install -y curl unzip`।
-- **Windows के साथ WSL (Ubuntu):** एडमिन के रूप में खोले गए PowerShell में `wsl --install` चलाएँ, रीबूट करें, Ubuntu ऐप खोलें और अपना Linux यूज़र बनाएँ। फिर Linux की तरह `curl` और `unzip` इंस्टॉल करें और Ubuntu के अंदर `bash` वाली लाइन चलाएँ। आपका AI एजेंट (Claude Code, Codex, Antigravity) भी Ubuntu के अंदर ही इंस्टॉल होना चाहिए, और आपके प्रोजेक्ट `~` में रहें, `/mnt/c` में नहीं, जो धीमा है।
+- **Windows के साथ WSL (Ubuntu):** एडमिन के रूप में खोले गए PowerShell में `wsl --install` चलाएँ, रीबूट करें, Ubuntu ऐप खोलें और अपना Linux यूज़र बनाएँ। फिर Linux की तरह `curl` और `unzip` इंस्टॉल करें और Ubuntu के अंदर `bash` वाली कमांड चलाएँ। आपका AI एजेंट (Claude Code, Codex, Antigravity) भी Ubuntu के अंदर ही इंस्टॉल होना चाहिए, और आपके प्रोजेक्ट `~` में रहें, `/mnt/c` में नहीं, जो धीमा है।
 
 यह आपकी मशीन पर क्या बदलता है:
 
@@ -68,15 +68,23 @@ Nirvana-OS एक Bun-नेटिव, रनटाइम-अज्ञेय म
 - Claude Code, Antigravity और Codex में ऑडिट hooks;
 - खाली कंटेंट फ़ोल्डर `~/squads`, `~/businesses` और `~/businesses/_library/dna`।
 
-इसे दोबारा चलाना सुरक्षित है। **टर्मिनल बंद करें और नया खोलें** ताकि `nrv` आपके PATH पर हो, और `nrv --version` से जाँचें। फिर अपने एजेंट से कहें: *"जाँचो कि Nirvana-OS सही तरह से इंस्टॉल हुआ है।"* वह `nrv doctor` चलाता है। Exit 1 का मतलब सिर्फ़ चेतावनियाँ है; exit 2 बताता है कि क्या फ़ेल हुआ।
+इसे दोबारा चलाना सुरक्षित है। **टर्मिनल बंद करें और नया खोलें** ताकि `nrv` आपके PATH पर हो, और `nrv --version` से जाँचें; यह `0.19.6` दिखाता है। फिर अपने एजेंट से कहें: *"जाँचो कि Nirvana-OS सही तरह से इंस्टॉल हुआ है।"* वह `nrv doctor` चलाता है। Exit 1 का मतलब सिर्फ़ चेतावनियाँ है; exit 2 बताता है कि क्या फ़ेल हुआ।
 
-हर सिस्टम के लिए चरण-दर-चरण गाइड, beta और समस्या-निवारण [डॉक्यूमेंटेशन साइट](https://gutomec.github.io/nirvana-os-engine/install.html) (पुर्तगाली में) और [INSTALL.md](./INSTALL.md) में हैं, साथ में दूसरे रास्ते भी (skills.sh के ज़रिए `nirvana` skill, क्लोन से इंस्टॉल)।
+`curl | bash` के ज़रिए इंस्टॉलर कोई सवाल नहीं पूछता। इंस्टॉल के समय परफ़ॉर्मेंस प्रोफ़ाइल चुनने के लिए उसे आगे पास करें: आख़िरी `bash` की जगह `bash -s -- --profile=balanced` लिखें। आप इसे बाद में अपने एजेंट से कहकर भी सेट कर सकते हैं ([सेटिंग्स](#सेटिंग्स) देखें)।
+
+हर सिस्टम के लिए चरण-दर-चरण गाइड [डॉक्यूमेंटेशन साइट](https://gutomec.github.io/nirvana-os-engine/install.html) (पुर्तगाली में) पर है, साथ में [beta के लिए एक पेज](https://gutomec.github.io/nirvana-os-engine/beta.html), और [INSTALL.md](./INSTALL.md) में भी, दूसरे रास्तों के साथ (skills.sh के ज़रिए `nirvana` skill, क्लोन से इंस्टॉल)।
 
 ## प्रोजेक्ट शुरू करें
 
-जिस फ़ोल्डर में काम करना है उसे खोलें, वहाँ अपना एजेंट शुरू करें और कहें: *"इस फ़ोल्डर को Nirvana-OS प्रोजेक्ट के रूप में सेट करो।"* एजेंट `nrv init .` चलाता है, जो `.nirvana/project.yaml`, प्रोजेक्ट की लाइब्रेरी स्कोप वाली एक `.env`, और `AGENTS.md`, `CLAUDE.md` और `GEMINI.md` में प्रोजेक्ट का कॉन्ट्रैक्ट लिखता है। डिलिवरेबल प्रोजेक्ट के अंदर `outputs/` में आते हैं।
+वह फ़ोल्डर खोलें जिसमें आप काम करना चाहते हैं, वहाँ अपना एजेंट शुरू करें और कहें: *"इस फ़ोल्डर को Nirvana-OS प्रोजेक्ट के रूप में सेट करो।"* एजेंट `nrv init .` चलाता है, जो `.nirvana/project.yaml` लिखता है और `AGENTS.md`, `CLAUDE.md` और `GEMINI.md` में एक छोटा नोट। डिलिवरेबल प्रोजेक्ट के अंदर `outputs/` में आते हैं।
 
-0.14.11 पर वह कॉन्ट्रैक्ट Nirvana को प्रोजेक्ट के हर ठोस डिलिवरेबल का ऑर्केस्ट्रेटर बना देता है: रिपोर्ट, पेज या कैंपेन माँगें और आपका एजेंट उसे Nirvana को सौंप देता है। अगर आप Nirvana को सिर्फ़ तब चाहते हैं जब आप उसका नाम लें, तो प्रोजेक्ट सेट करते समय यह बताएँ (*"इस फ़ोल्डर को Nirvana प्रोजेक्ट के रूप में सेट करो, सिर्फ़ माँगने पर"*)। एजेंट `nrv init . --orchestrators=on-demand` चलाता है, जो पूरे कॉन्ट्रैक्ट की जगह एक छोटा नोट लिखता है। जब आप खुद किसी टर्मिनल में, ऐसे फ़ोल्डर में जिसमें इनमें से कोई फ़ाइल पहले से हो, `nrv init .` चलाते हैं, तो वह पूछता है कि कौन-सा मोड इस्तेमाल करना है। 0.15 beta इसे उलट देता है: on-demand डिफ़ॉल्ट है, और `--orchestrators=always` पूरा ऑर्केस्ट्रेशन चालू करता है।
+वह नोट आपके एजेंट को हमेशा की तरह काम करते रहने देता है। वह Nirvana का उपयोग सिर्फ़ तब करता है जब आपका अनुरोध उसकी माँग करे:
+
+- आप उसका नाम लें ("Nirvana का उपयोग करके…", "nirvana के ज़रिए");
+- आप अपनी किसी कंपनी, squad या mind-clone का नाम लें या उसकी ओर इशारा करें ("मेरी लॉन्च कंपनी", "copy squad", "Hormozi की आवाज़ में"), किसी pack का नाम भी;
+- आप कहें कि काम, या उसका कोई हिस्सा, किसी दूसरे रनटाइम पर चले ("इसकी समीक्षा के लिए Codex का उपयोग करो")।
+
+अगर आप चाहते हैं कि Nirvana किसी प्रोजेक्ट के हर डिलिवरेबल को ऑर्केस्ट्रेट करे, तो कहें *"इस प्रोजेक्ट में सब कुछ Nirvana से ऑर्केस्ट्रेट करो"*। एजेंट `nrv init . --orchestrators=always` चलाता है। बदलाव लागू होने के लिए एक नया सत्र खोलें। 0.14 पर सेट किया गया प्रोजेक्ट अपना पूरा कॉन्ट्रैक्ट तब तक रखता है जब तक आप `nrv init .` दोबारा नहीं चलाते, जो उसे उसी जगह on-demand नोट से बदल देता है (`--orchestrators=always` पूरा कॉन्ट्रैक्ट रखता है) और आपकी अपनी लाइनें बनाए रखता है।
 
 इसके बाद आप सादी भाषा में अपने एजेंट से बात करते हैं और वह Nirvana-OS इस्तेमाल करता है। रोज़मर्रा में आप कमांड टाइप नहीं करते।
 
@@ -85,14 +93,15 @@ Nirvana-OS एक Bun-नेटिव, रनटाइम-अज्ञेय म
 | आप कहते हैं | आपका एजेंट चलाता है |
 |---|---|
 | "मेरे पास कौन-सी कंपनियाँ / squads / mind-clones हैं?" | `nrv list-businesses`, `nrv list-squads`, `nrv list-clones` |
-| "Nirvana का उपयोग करके X के लिए लॉन्च copy लिखो।" | harness: कंपनियाँ और squads चुनता है, उनके लिए ब्रीफ़ लिखता है और उन्हें डिस्पैच करता है |
+| "Nirvana का उपयोग करके X के लिए लॉन्च copy लिखो।" | harness: कंपनी चुनता है, एक ब्रीफ़ लिखता है, `nrv dispatch … --exec` |
 | "इसे copy squad से चलाओ, Codex पर।" | `nrv dispatch --squad <slug> … --exec --runtime codex` |
+| "वह रन रोको।" | `nrv run-track stop <run>` |
 | "जो तुमने डिलिवर किया उसमें हेडलाइन बदलो।" | `nrv revise <project> "<change>"` |
 | "मुझे दिखाओ कि उस रन ने क्या किया।" | `nrv audit-view <project>` |
 | "मेरे सभी squads की dependencies इंस्टॉल करो।" | `nrv activate --all` |
 | "Nirvana-OS अपडेट करो।" | `nrv update` |
 | "मेरा Genesis Circle pack अपडेट करो।" | `nrv update genesis-circle` |
-| "हर रन को US$ 5 तक सीमित करो।" | `nrv config set budget.default_max_cost_usd 5 --global` |
+| "Nirvana को economy मोड में डालो।" | `nrv config set execution.profile economy --global` |
 
 बड़े अनुरोध भी इसी तरह काम करते हैं:
 
@@ -111,15 +120,35 @@ Nirvana-OS का उपयोग करके एक लॉन्च पैक�
 और एक विस्तृत प्रतिस्पर्धी विश्लेषण।
 ```
 
-एजेंट ऑर्केस्ट्रेट करता है और डिलिवरेबल ख़ुद कभी नहीं लिखता। वह कंपनियाँ और squads चुनता है, हर एक के लिए एक समृद्ध ब्रीफ़ लिखता है और उन्हें डिस्पैच करता है, और जब हिस्से एक-दूसरे से स्वतंत्र हों तो समानांतर में।
+एजेंट ऑर्केस्ट्रेट करता है और डिलिवरेबल ख़ुद कभी नहीं लिखता। वह जो भी कंपनी चुनता है उसे अपना ब्रीफ़ और अपना रन मिलता है, और जब हिस्से एक-दूसरे से स्वतंत्र हों तो ये समानांतर में चलते हैं।
 
 <div align="center">
   <img src="./docs/assets/nirvana-promo-en-readme.gif" alt="एक गद्य आदेश अंदर, एक पूरा AI समूह जुड़ता है और डिलिवर करता है" width="100%">
 </div>
 
+## आपके बॉट और टीमें
+
+अगर आप अपने एजेंट किसी बॉट होस्ट में रखते हैं, तो Nirvana-OS वहाँ भी काम करता है: Nightly Labs का [OpenBot](https://github.com/nightly-labs/openbot), [Hermes Agent](https://github.com/NousResearch/hermes-agent) का Bot Mode, Orca और OpenMausBot। आपको कुछ सेट नहीं करना और कोई कमांड नहीं लिखनी: आप बॉट से अपने शब्दों में कहते हैं। बॉट सबसे पहले आपका है। वह Nirvana-OS का उपयोग तब करता है जब आप Nirvana का नाम लेते हैं, अपने किसी बिज़नेस, squad या mind-clone का नाम लेते हैं, या टीम माँगते हैं। बाकी हर अनुरोध का जवाब वह पहले की तरह देता है।
+
+| आप कहते हैं | क्या होता है |
+|---|---|
+| "मेरे बिज़नेस से इस प्रोजेक्ट के लिए टीम बनाओ।" | आपका एजेंट भूमिकाएँ चुनता है और हर भूमिका के लिए एक एजेंट बनाता है, हर एक अपने mind-clone के साथ, फिर बताता है कि टीम में कौन है। OpenBot और Hermes में आप हर एक को काम करते देखते हैं। |
+| "इस टीम को मेरे Hermes में बॉट के रूप में बनाओ।" | हर सदस्य के लिए एक Bot, जिसका नाम और भूमिका Hermes की सूची में होती है। आप अनुरोध ऑर्केस्ट्रेटर को भेजते हैं और वह बाकी के साथ प्रोजेक्ट चलाता है। |
+| "मैं इस squad को यहाँ वर्कफ़्लो के रूप में चलते देखना चाहता हूँ।" | OpenBot में squad के चरण एक वर्कफ़्लो बन जाते हैं, जो नतीजा देने से पहले आपकी मंज़ूरी का इंतज़ार करता है। आप इसे शेड्यूल कर सकते हैं। |
+| "इस पेज की तस्वीरों के लिए मेरा इमेज बॉट इस्तेमाल करो।" | जिस एजेंट से आप बात कर रहे हैं, वह किसी भी runtime पर यह हिस्सा OpenBot या Hermes के आपके बॉट को सौंपता है और फ़ाइलें वापस लाता है। |
+| "मैं चाहता हूँ कि मेरे सभी बॉट हमेशा Nirvana का उपयोग करें।" | हर बॉट अपनी हर डिलिवरी Nirvana-OS से होकर भेजता है। "सिर्फ़ जब मैं कहूँ" कहने पर पहले जैसा हो जाता है। |
+
+एक बात आपके हाथ में रहती है। OpenBot का एजेंट दूसरे एजेंटों को तभी जवाब देता है जब आप उसके लिए **Local scripts** चालू करते हैं (Agent settings → Rules → Permissions); कोई एजेंट इसे आपके लिए चालू नहीं कर सकता। टीम तुरंत बन जाती है: तैयार होने पर आप देखते हैं कि उसमें कौन है, और कोई भी बदलाव बाद में माँगते हैं।
+
 ## Packs
 
-Packs क्यूरेट की गई कंपनियाँ, squads और mind-clones हैं, जो [squads.sh](https://squads.sh/pt/packs) पर बिकते हैं। फ़्लैगशिप [Genesis Circle](https://squads.sh/pt/nirvana-os) है।
+Packs क्यूरेट की गई कंपनियाँ, squads और mind-clones हैं, जो [squads.sh](https://squads.sh/pt/packs) पर बिकते हैं।
+
+**संस्थापक बंडल [Genesis Circle](https://squads.sh/pt/nirvana-os) बिक चुका है।** जिन्होंने इसे ख़रीदा है, वे इसे डाउनलोड और अपडेट करते रह सकते हैं। बिक्री पर उपलब्ध packs:
+
+[Starter](https://squads.sh/pt/packs/starter) · [Marketing & Growth](https://squads.sh/pt/packs/marketing-growth) · [Creative Studio](https://squads.sh/pt/packs/creative-studio) · [Web Design](https://squads.sh/pt/packs/web-design) · [Motion Design Genius](https://squads.sh/pt/packs/motion-design-genius) · [Masterpiece](https://squads.sh/pt/packs/masterpiece) · [Creators](https://squads.sh/pt/packs/creators) · [Publishing & Knowledge](https://squads.sh/pt/packs/publishing-knowledge) · [Research & Intelligence](https://squads.sh/pt/packs/research-intelligence) · [Engineering & DevOps](https://squads.sh/pt/packs/engineering-devops) · [Game Development](https://squads.sh/pt/packs/game-development) · [Legal & Compliance](https://squads.sh/pt/packs/legal-compliance) · [Accounting & Consulting](https://squads.sh/pt/packs/accounting-consulting) · [Commerce & Backoffice](https://squads.sh/pt/packs/commerce-backoffice) · [Fintech & Crypto](https://squads.sh/pt/packs/fintech-crypto) · [Health Management](https://squads.sh/pt/packs/health-management) · [Education](https://squads.sh/pt/packs/education) · [Food & Hospitality](https://squads.sh/pt/packs/food-hospitality) · [Real Estate & Construction](https://squads.sh/pt/packs/realestate-construction)
+
+स्टोर में हमेशा कुछ नया होता है: फ़्लैश सेल अक्सर आती हैं, और विशेष packs सीमित समय के लिए बिकते हैं। [packs पेज](https://squads.sh/pt/packs) दिखाता है कि आज क्या खुला है।
 
 1. squads.sh पर pack ख़रीदें और अपने डैशबोर्ड से उसकी zip डाउनलोड करें।
 2. पूरा आर्काइव अनज़िप करें और उस फ़ोल्डर में टर्मिनल खोलें जिसमें `setup.sh` है:
@@ -141,37 +170,45 @@ Packs क्यूरेट की गई कंपनियाँ, squads औ�
 
 अपने एजेंट से Nirvana-OS अपडेट करने को कहें, या `nrv update` चलाएँ। यह पहले `~/.nirvana/skills` का बैकअप लेता है और आपकी सेटिंग्स और कंटेंट रखता है। `nrv update --check` बिना कुछ बदले बताता है कि वह कौन-सा release इंस्टॉल करेगा।
 
-अपडेट इंजन को कभी पुराने release पर नहीं ले जाता। स्टेबल इंजन सिर्फ़ नए स्टेबल पर जाता है। Beta सबसे नए बड़े release पर जाता है, beta हो या स्टेबल, इसलिए 0.15 का beta 0.15.0 आने पर 0.15.0 बन जाता है। इंजन अपडेट के बाद `nrv update` लाइसेंस वाले हर इंस्टॉल किए गए pack की भी जाँच करता है और नया वर्ज़न होने पर बताता है।
+अपडेट इंजन को कभी पुराने release पर नहीं ले जाता। स्टेबल इंजन सिर्फ़ नए स्टेबल पर जाता है, इसलिए 0.14 इंजन 0.19.6 पर जाता है। Beta सबसे नए बड़े release पर जाता है, beta हो या स्टेबल, इसलिए beta उसके बाद आने वाला स्टेबल बन जाता है। इंजन अपडेट के बाद `nrv update` लाइसेंस वाले हर इंस्टॉल किए गए pack की भी जाँच करता है और नया वर्ज़न होने पर बताता है।
 
 ## Betas
 
-Betas GitHub पर prereleases हैं। एक-लाइन कमांड नवीनतम स्टेबल इंस्टॉल करती है, इसलिए beta उसका tarball पिन करके इंस्टॉल होता है। मौजूदा beta `v0.15.0-beta.12` है। टैग की शुरुआत `v` से होती है; उसके बिना डाउनलोड 404 देता है। किसी नए beta के लिए, इस टैग को [release सूची](https://github.com/gutomec/nirvana-os-engine/releases) के टैग से बदलें।
+Betas GitHub पर prereleases हैं, और ऊपर की एक-लाइन कमांड कभी beta इंस्टॉल नहीं करती। Beta उसका tarball पिन करके इंस्टॉल होता है: नीचे `v<version>` को [release सूची](https://github.com/gutomec/nirvana-os-engine/releases) से उसके टैग से बदलें। टैग की शुरुआत `v` से होती है; उसके बिना डाउनलोड 404 देता है।
 
 macOS, Linux और WSL:
 
 ```bash
-curl -fsSL https://gutomec.github.io/nirvana-os-engine/install.sh | NIRVANA_ENGINE_URL=https://github.com/gutomec/nirvana-os-engine/releases/download/v0.15.0-beta.12/nirvana-os-engine.tar.gz bash
+curl -fsSL https://gutomec.github.io/nirvana-os-engine/install.sh | NIRVANA_ENGINE_URL=https://github.com/gutomec/nirvana-os-engine/releases/download/v<version>/nirvana-os-engine.tar.gz bash
 ```
 
 Windows (PowerShell), एक ही लाइन में:
 
 ```powershell
-$env:NIRVANA_ENGINE_URL='https://github.com/gutomec/nirvana-os-engine/releases/download/v0.15.0-beta.12/nirvana-os-engine.tar.gz'; irm https://gutomec.github.io/nirvana-os-engine/install.ps1 | iex
+$env:NIRVANA_ENGINE_URL='https://github.com/gutomec/nirvana-os-engine/releases/download/v<version>/nirvana-os-engine.tar.gz'; irm https://gutomec.github.io/nirvana-os-engine/install.ps1 | iex
 ```
 
 इसके बाद, अगर विंडो अब भी खुली है, तो `Remove-Item Env:NIRVANA_ENGINE_URL` चलाएँ: जब तक यह variable मौजूद है, `nrv update` पिन किया गया tarball दोबारा इंस्टॉल करता है। Windows कमांड single quotes इस्तेमाल करती हैं, क्योंकि पेस्ट में खोया हुआ double quote PowerShell को `>>` पर इंतज़ार करता छोड़ देता है।
 
-Beta परफ़ॉर्मेंस प्रोफ़ाइल (`max`, `balanced`, `economy`) लाता है और `nrv init` को डिफ़ॉल्ट रूप से on-demand बनाता है। एक बार beta पर आने के बाद, `nrv update` और हर pack setup आपको beta चैनल पर रखते हैं।
+Beta पर आने के बाद, `nrv update` और हर pack setup आपको beta चैनल पर रखते हैं: नए betas, फिर उसके बाद आने वाला स्टेबल।
 
-**स्टेबल पर वापस जाना।** Windows पर, पहले एक नया PowerShell खोलें और `Remove-Item Env:NIRVANA_ENGINE_URL` चलाएँ; यह कहने वाली त्रुटि कि यह मौजूद नहीं है, ठीक है। इस पेज के ऊपर दी गई सामान्य एक-लाइन कमांड चलाएँ। यह beta के ऊपर नवीनतम स्टेबल इंस्टॉल करती है और आपका कंटेंट, packs और सेटिंग्स रखती है। जाँचें कि `nrv --version` अब `beta` नहीं दिखाता, फिर beta के साथ इस्तेमाल किए हर प्रोजेक्ट में, beta ने `AGENTS.md`, `CLAUDE.md` और `GEMINI.md` में जो ब्लॉक लिखा था उसे हटाकर, `nrv init .` दोबारा चलाएँ ([विवरण](./INSTALL.md#back-to-stable-from-a-beta))।
+**स्टेबल पर वापस जाना।** Windows पर, पहले एक नया PowerShell खोलें और `Remove-Item Env:NIRVANA_ENGINE_URL` चलाएँ; यह कहने वाली त्रुटि कि यह मौजूद नहीं है, ठीक है। इस पेज के ऊपर दी गई सामान्य एक-लाइन कमांड चलाएँ। यह beta के ऊपर नवीनतम स्टेबल इंस्टॉल करती है और आपका कंटेंट, packs और सेटिंग्स रखती है। जाँचें कि `nrv --version` अब `beta` नहीं दिखाता, फिर beta के साथ इस्तेमाल किए हर प्रोजेक्ट में `nrv init .` दोबारा चलाएँ ([विवरण](./INSTALL.md#back-to-stable-from-a-beta))।
 
 ## सेटिंग्स
 
-सेटिंग्स तब बदलती हैं जब आप कहते हैं। *"क्या कॉन्फ़िगर है?"*, *"हर रन को US$ 5 तक सीमित करो"* या *"AI जज बंद करो"* काफ़ी हैं; आपका एजेंट `nrv config` चलाता है और बताता है कि क्या बदला। `nrv config list` हर सेटिंग, उसका मान और वह कहाँ से आई, यह दिखाता है: एक environment variable, प्रोजेक्ट की `.nirvana/config.yaml`, आपकी `~/.nirvana/config.yaml`, इंजन या डिफ़ॉल्ट। आपकी ग्लोबल फ़ाइल हर अपडेट के बाद बनी रहती है।
+सेटिंग्स तब बदलती हैं जब आप कहते हैं। *"Nirvana को economy मोड में डालो"*, *"अधिकतम गुणवत्ता"* या *"क्या कॉन्फ़िगर है?"* काफ़ी हैं; आपका एजेंट `nrv config` चलाता है और बताता है कि क्या बदला।
 
-डिफ़ॉल्ट रूप से न कोई मॉडल सेट होता है और न कोई प्रयास, इसलिए हर रनटाइम अपनी कॉन्फ़िगरेशन इस्तेमाल करता है। पूरा संदर्भ [docs/configuration.md](./docs/configuration.md) है।
+एक प्रोफ़ाइल कई सेटिंग्स एक साथ बदलती है:
 
-**प्रति प्रोजेक्ट।** `nrv config set briefing.altitude <outcome|guided|prescriptive> --project` तय करता है कि एक brief कितना कुछ ले जाता है: डिफ़ॉल्ट `outcome` परिणाम, सीमाएँ और पूरा होने की परिभाषा बताता है; `guided` लेखक की सुझाई संरचना जोड़ता है; `prescriptive` हर आइटम के मानदंड, artifacts की सूची और तरीका जोड़ता है। `nrv config get briefing.altitude` लागू मान दिखाता है। मुक्त-पाठ वाले नियम प्रोजेक्ट की `CLAUDE.md`, `AGENTS.md` या `GEMINI.md` में जाते हैं, उस Nirvana ब्लॉक के ऊपर जिसे `nrv init` दोबारा लिखता है; आपका एजेंट उन्हें पढ़ता है और अपने लिखे briefs में ले जाता है। कह देना काफ़ी है: *"इस प्रोजेक्ट में guided briefs इस्तेमाल करो"*, *"इस प्रोजेक्ट की CLAUDE.md में जोड़ो: हर डिलिवरेबल ब्राज़ीलियाई पुर्तगाली में"*।
+| प्रोफ़ाइल | प्रयास | प्रति worker संदर्भ सीमा | समीक्षा | workers द्वारा दृश्य जाँच |
+|---|---|---|---|---|
+| `max` | xhigh | कोई नहीं (रनटाइम डिफ़ॉल्ट) | हर डिलिवरी, अधिकतम दो दौर | चालू |
+| `balanced` | high | 400k टोकन | जब कोई नियम माँगे | बंद |
+| `economy` | medium | 200k टोकन | सिर्फ़ अनुरोध पर | बंद |
+
+प्रोफ़ाइल कभी मॉडल नहीं चुनती; मॉडल आपके रनटाइम की अपनी कॉन्फ़िगरेशन से तय होता है। जो सेटिंग आप स्पष्ट रूप से बदलते हैं, वह प्रोफ़ाइल से ऊपर रहती है। `nrv config list` हर सेटिंग, उसका मान और वह कहाँ से आई, यह दिखाता है। पूरा संदर्भ [docs/configuration.md](./docs/configuration.md) है। प्रोफ़ाइल सिर्फ़ 0.15 से मौजूद हैं।
+
+**प्रति प्रोजेक्ट।** ऑर्केस्ट्रेटर हर brief एक brief टेम्पलेट से लिखता है। इंजन चार देता है: `slim` (डिफ़ॉल्ट: लेबल वाली छोटी पंक्तियाँ, उपयोगकर्ता के शब्द एक फ़ाइल में), `standard` (छह खंड), `detailed` (छह खंड, साथ में सुझाई संरचना, तरीका और हर आइटम का एक मानदंड) और `karpathy`, जो Andrej Karpathy की [X पोस्ट](https://x.com/karpathy/status/2105819303471976479) और उनके [2025 Year in Review](https://karpathy.bearblog.dev/year-in-review-2025/) से प्रेरित है: slim के साथ सरल भाषा का सारांश, एक डायग्राम और, जब मदद करे, एक HTML व्याख्या पेज, हर डिलिवरी पर ज़्यादा tokens के साथ। `nrv config set briefing.template detailed --project` प्रोजेक्ट के लिए एक चुनता है, और `nrv brief templates` सबकी सूची देता है। किसी को बदलने या अपना बनाने के लिए, जैसे `juridico`, `nrv brief init juridico --from standard --project` चलाएँ: `.nirvana/brief-templates/` की कॉपी `~/.nirvana/brief-templates/` और इंजन वाली पर भारी पड़ती है। `briefing.altitude` अब भी पुराने उपनाम के रूप में काम करता है। मुक्त-पाठ वाले नियम प्रोजेक्ट की `CLAUDE.md`, `AGENTS.md` या `GEMINI.md` में जाते हैं, उस Nirvana ब्लॉक के ऊपर जिसे `nrv init` दोबारा लिखता है; आपका एजेंट उन्हें पढ़ता है और अपने लिखे briefs में ले जाता है। कह देना काफ़ी है: *"इस प्रोजेक्ट में detailed briefs इस्तेमाल करो"*, *"इस प्रोजेक्ट की CLAUDE.md में जोड़ो: हर डिलिवरेबल ब्राज़ीलियाई पुर्तगाली में"*।
 
 ## यहाँ "काम हो गया" का मतलब कुछ क्यों है
 
@@ -179,7 +216,7 @@ Beta परफ़ॉर्मेंस प्रोफ़ाइल (`max`, `bala
 
 - **ऑडिट ट्रेल।** हर डिस्पैच, गेट का फ़ैसला और डिलिवरी `~/.harness-logs/<date>/audit.jsonl` में एक append-only इवेंट है। हर `--exec` रन प्रोजेक्ट के `.nirvana/run-kernel.sqlite` में भी एक रिकॉर्ड छोड़ता है। `nrv audit-view <project>` यह श्रृंखला दिखाता है।
 - **डिस्क पर जाँचा हुआ।** `verify-deliverable` ब्रीफ़ के वादे की तुलना मौजूद फ़ाइलों से करता है, और क्वालिटी गेट फ़ाइल प्रकार के अनुसार rubrics चलाता है, फ़ेल होने पर सुधार के दौर के साथ। जिस रन की गंभीर विफलताएँ सुधारों के बाद भी बची रहें, उसे रोक लिया जाता है और डिलिवर नहीं किया जाता।
-- **ब्रीफ़ के आधार पर आँका हुआ।** गेट ब्रीफ़ को अपने जज को सौंपता है, इसलिए डिलिवरेबल को उसी पर परखा जाता है जो माँगा गया था, सिर्फ़ किसी सामान्य rubric पर नहीं।
+- **मानदंडों वाले ब्रीफ़।** हर ब्रीफ़ में यूज़र का अनुरोध शब्दशः होता है, साथ में देखे जा सकने वाले "पूरा तब माना जाए जब" मानदंड; `(blocking)` चिह्नित मानदंड तय करते हैं कि डिलिवरी पास होती है या नहीं।
 - **ख़र्च आपके नियंत्रण में।** जब तक आप न माँगें, कोई लागत सीमा सेट नहीं होती (*"हर रन को US$ 5 तक सीमित करो"* `budget.default_max_cost_usd` सेट करता है)।
 
 ## कमांड संदर्भ
@@ -189,17 +226,20 @@ Beta परफ़ॉर्मेंस प्रोफ़ाइल (`max`, `bala
 | कमांड | यह क्या करता है |
 |---|---|
 | `nrv doctor` | स्वास्थ्य जाँच: रनटाइम, hooks, skills लिंक, dependencies, रजिस्ट्रियाँ, लाइसेंस |
-| `nrv init <dir>` | किसी फ़ोल्डर को Nirvana प्रोजेक्ट बनाता है (`--orchestrators=on-demand\|always`, `--scope=project\|merge`) |
+| `nrv init <dir>` | किसी फ़ोल्डर को Nirvana प्रोजेक्ट बनाता है (`--orchestrators=always`, `--scope=project\|merge\|global`) |
 | `nrv list-businesses` / `list-squads` / `list-clones` | तीनों रजिस्ट्रियाँ ब्राउज़ करता है |
 | `nrv find "<need>"` / `nrv search "<topic>"` | किसी अनुरोध के लिए रैंक किए गए उम्मीदवार / लाइब्रेरियों में कीवर्ड खोज |
-| `nrv dispatch <business> "<brief>" --exec` | एक ब्रीफ़ पर एक कंपनी चलाता है; `--squad <slug>`, `--agent-x` या `--auto` दूसरे लक्ष्य बताते हैं। `--exec` के बिना यह सिर्फ़ ढाँचा बनाता है |
-| `nrv run-track status\|wait <run>` | किसी रन की स्थिति पढ़ता है, या उसके पूरा होने का इंतज़ार करता है |
+| `nrv brief template\|templates\|check\|decide\|init` | वह ब्रीफ़ जो ऑर्केस्ट्रेटर एक brief टेम्पलेट से एक कंपनी के लिए लिखता है |
+| `nrv dispatch <business> --brief-file <file> --exec` | एक ब्रीफ़ पर एक कंपनी चलाता है; `--squad <slug>[:<capability>]`, `--agent-x` या `--auto` दूसरे लक्ष्य बताते हैं। `--exec` के बिना इनकार करता है |
+| `nrv run-track status\|stop <run>` | किसी रन की स्थिति पढ़ता है, या उसे साफ़ तरीके से रोकता है |
 | `nrv revise <project> "<change>"` | उसी रनटाइम सत्र में एक डिलिवरी बदलता है |
 | `nrv audit-view <project>` | एक रन की ऑडिट श्रृंखला |
 | `nrv activate <squad>\|--all` | किसी squad का environment पहले से `~/.nirvana/envs/<squad>` में तैयार करता है |
 | `nrv config list\|get\|set\|unset\|explain` | सेटिंग्स, `--global` या `--project` के साथ |
 | `nrv update [--check]` / `nrv update <pack>` | इंजन / एक pack अपडेट करता है |
 | `nrv validate <squad\|business\|clone> <slug> [--fix]` | एक एंटिटी का प्रवेश द्वार |
+| `nrv team candidates\|init\|sync\|status\|remove\|flow` | आपकी लाइब्रेरी से बनी एजेंटों की टीम, OpenBot, Hermes के Bot Mode या Claude Code पर |
+| `nrv bot list\|ask\|status` | काम का एक हिस्सा OpenBot के आपके एजेंट या Hermes के Bot को सौंपता है |
 | `nrv glance` | वेब कॉकपिट (सिर्फ़ ब्राउज़ करने के लिए `--read-only`) |
 | `nrv uninstall --engine` | इंजन हटाता है और आपका कंटेंट रखता है |
 
@@ -207,7 +247,7 @@ Beta परफ़ॉर्मेंस प्रोफ़ाइल (`max`, `bala
 
 **क्या मुझे कोड करना आना चाहिए?** नहीं। आप सादी भाषा में परिणाम बताते हैं; आपका एजेंट Nirvana चलाता है, और कंपनियाँ और squads लिखते, जाँचते और डिलिवर करते हैं।
 
-**क्या यह मेरे एजेंट की जगह लेता है?** नहीं। यह उसके ऊपर चलता है। डिस्पैच किया गया काम आपके सत्र के रनटाइम पर चलता है, जब तक आप कोई दूसरा न बताएँ: Claude Code, Codex, Antigravity, Pi, Kimi या Grok।
+**क्या यह मेरे एजेंट की जगह लेता है?** नहीं। यह उसके ऊपर चलता है। डिस्पैच किया गया काम आपके सत्र के रनटाइम पर चलता है, जब तक आप कोई दूसरा न बताएँ: Claude Code, Codex, Antigravity, Pi, Kimi, Grok, Qwen Code या OpenCode।
 
 **मेरा काम कहाँ रहता है?** आपकी मशीन पर: कंटेंट `~/businesses`, `~/squads` और `~/businesses/_library/dna` में, डिलिवरेबल हर प्रोजेक्ट के `outputs/` में। लूप में कोई Nirvana क्लाउड नहीं है।
 
@@ -229,4 +269,4 @@ Beta परफ़ॉर्मेंस प्रोफ़ाइल (`max`, `bala
 
 लाइसेंस: Nirvana-OS Sustainable Use License (SUL) v1.0। स्रोत प्रकाशित और खुले तौर पर पठनीय है, और इंजन उपयोग के लिए मुफ़्त है। यह source-available है, OSI-अनुमोदित ओपन-सोर्स लाइसेंस नहीं, और कुछ व्यावसायिक उपयोगों के लिए अलग व्यावसायिक लाइसेंस चाहिए। किसी भी सारांश पर, इस पर भी, भरोसा करने से पहले [LICENSE](./LICENSE) पढ़ें।
 
-स्थिति: beta (0.x, अभी 0.14.13)। इंजन आज काम करता है और मिनटों में इंस्टॉल होता है। 1.0 तक सतह के बदलते रहने की उम्मीद रखें।
+स्थिति: beta (0.x, अभी 0.19.6)। इंजन आज काम करता है और मिनटों में इंस्टॉल होता है। 1.0 तक सतह के बदलते रहने की उम्मीद रखें।
