@@ -9,7 +9,8 @@
 [![GitHub stars](https://img.shields.io/github/stars/gutomec/nirvana-os-engine)](https://github.com/gutomec/nirvana-os-engine/stargazers)
 [![version](https://img.shields.io/github/v/release/gutomec/nirvana-os-engine?label=version)](./CHANGELOG.md)
 [![CI](https://github.com/gutomec/nirvana-os-engine/actions/workflows/smoke.yml/badge.svg)](https://github.com/gutomec/nirvana-os-engine/actions/workflows/smoke.yml)
-[![license](https://img.shields.io/badge/license-SUL-lightgrey)](./LICENSE)
+[![license](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
+[![skills.sh](https://skills.sh/b/gutomec/nirvana-os-engine)](https://skills.sh/gutomec/nirvana-os-engine)
 
 **macOS, Linux y WSL**
 
@@ -23,7 +24,7 @@ curl -fsSL https://gutomec.github.io/nirvana-os-engine/install.sh | bash
 irm https://gutomec.github.io/nirvana-os-engine/install.ps1 | iex
 ```
 
-[Documentación](https://gutomec.github.io/nirvana-os-engine/) · [Packs](https://squads.sh/pt/packs) · [Instalación ilustrada](https://gutomec.github.io/nirvana-os-engine/install.html) · [Beta](https://gutomec.github.io/nirvana-os-engine/beta.html) · [Changelog](./CHANGELOG.md)
+[Documentación](https://gutomec.github.io/nirvana-os-engine/) · [Packs](https://squads.sh/en/packs) · [Instalación ilustrada](https://gutomec.github.io/nirvana-os-engine/install.html) · [Beta](https://gutomec.github.io/nirvana-os-engine/beta.html) · [Changelog](./CHANGELOG.md)
 
 **Léelo en tu idioma:** [English](./README.md) · [Português](./README.pt-BR.md) · [Español](./README.es.md) · [中文](./README.zh.md) · [हिन्दी](./README.hi.md) · [العربية](./README.ar.md)
 
@@ -47,11 +48,11 @@ Nirvana-OS es un sistema multiagente nativo en Bun y agnóstico de runtime. Func
 | **Squads** | Equipos de agentes portátiles con agentes, tasks y workflows que el agente despachado sigue como su método | `~/squads/` |
 | **Mind-clones** | DNA de persona en cinco capas, para que un agente piense y escriba con el método de un experto concreto | `~/businesses/_library/dna/` |
 
-El motor viene sin contenido. Creas empresas, squads y clones pidiéndoselo a tu agente, o instalas un pack de [squads.sh](https://squads.sh/pt/packs).
+El motor viene sin contenido. Creas empresas, squads y clones pidiéndoselo a tu agente, o instalas un pack de [squads.sh](https://squads.sh/en/packs).
 
 ## Instalación
 
-Este README describe la 0.19.6, la release **estable** actual, que instala el comando de una línea del principio de esta página. No hace falta Node. Si falta [Bun](https://bun.sh), cualquiera de los dos instaladores lo pone en tu carpeta de usuario (`~/.bun`) sin sudo ni permisos de administrador y sigue adelante.
+Este README describe la 0.19.30, la release **estable** actual, que instala el comando de una línea del principio de esta página. No hace falta Node. Si falta [Bun](https://bun.sh), cualquiera de los dos instaladores lo pone en tu carpeta de usuario (`~/.bun`) sin sudo ni permisos de administrador y sigue adelante.
 
 Antes de ejecutarlo:
 
@@ -68,11 +69,11 @@ Lo que cambia en tu máquina:
 - hooks de auditoría en Claude Code, Antigravity y Codex;
 - las carpetas de contenido vacías `~/squads`, `~/businesses` y `~/businesses/_library/dna`.
 
-Volver a ejecutarlo es seguro. **Cierra la terminal y abre una nueva** para que `nrv` esté en tu PATH, y compruébalo con `nrv --version`; muestra `0.19.6`. Después pídele a tu agente: *"Comprueba que Nirvana-OS está bien instalado."* Ejecuta `nrv doctor`. La salida 1 significa solo avisos; la salida 2 lista lo que falló.
+Volver a ejecutarlo es seguro. **Cierra la terminal y abre una nueva** para que `nrv` esté en tu PATH, y compruébalo con `nrv --version`; muestra `0.19.30`. Después pídele a tu agente: *"Comprueba que Nirvana-OS está bien instalado."* Ejecuta `nrv doctor`. La salida 1 significa solo avisos; la salida 2 lista lo que falló.
 
 Con `curl | bash` el instalador no hace preguntas. Para elegir un perfil de rendimiento al instalar, pásalo así: cambia el `bash` final por `bash -s -- --profile=balanced`. También puedes fijarlo más tarde pidiéndoselo a tu agente (ver [Configuración](#configuración)).
 
-La guía paso a paso de cada sistema está en el [sitio de documentación](https://gutomec.github.io/nirvana-os-engine/install.html) (en portugués), con una [página para las betas](https://gutomec.github.io/nirvana-os-engine/beta.html), y en [INSTALL.md](./INSTALL.md), junto con las otras vías (la skill `nirvana` a través de skills.sh, instalar desde un clon).
+La guía paso a paso de cada sistema está en el [sitio de documentación](https://gutomec.github.io/nirvana-os-engine/install.html), con una [página para las betas](https://gutomec.github.io/nirvana-os-engine/beta.html), y en [INSTALL.md](./INSTALL.md), junto con las otras vías (la skill `nirvana` a través de skills.sh, instalar desde un clon).
 
 ## Empieza un proyecto
 
@@ -102,6 +103,7 @@ A partir de ahí hablas con tu agente en lenguaje natural y él usa Nirvana-OS. 
 | "Actualiza Nirvana-OS." | `nrv update` |
 | "Actualiza mi pack Genesis Circle." | `nrv update genesis-circle` |
 | "Pon Nirvana en modo economía." | `nrv config set execution.profile economy --global` |
+| "Usa la skill de pdf en esta ejecución." | `nrv dispatch … --exec --skill pdf` |
 
 Los pedidos más grandes funcionan igual:
 
@@ -140,15 +142,21 @@ Si tienes agentes en un host de bots, Nirvana-OS funciona ahí también: [OpenBo
 
 Una cosa queda en tus manos. Un agente de OpenBot solo responde a otros agentes después de que actives **Local scripts** para él (Agent settings → Rules → Permissions); ningún agente puede activarlo por ti. El equipo en sí se crea al momento: ves quién está en él cuando queda listo y pides cualquier cambio después.
 
+## Skills bajo demanda
+
+Una ejecución puede traer [Agent Skills](https://agentskills.io/specification) sin instalar nada en Claude Code, Codex ni otro runtime. Tu runtime conserva todas las herramientas, servidores MCP y skills que instalaste en él, y las skills de la ejecución se suman: se copian para esa ejecución, fuera de tu proyecto, y el worker las lee por su ruta.
+
+Una ejecución trae las skills que nombras (*"usa la skill de pdf"*, `--skill <id o dueño/repo#nombre>`), las que su empresa, sus puestos o su squad listan en `skills:` y, con el perfil `balanced`, hasta dos más del catálogo para lo que esas no cubren. Un nombre que el catálogo no tiene se busca en skills.sh. `nrv skill list`, `add`, `search` y `remove` gestionan el catálogo; la referencia completa, con los ajustes y lo que lee una app anfitriona, está en [docs/skills.md](./docs/skills.md).
+
 ## Packs
 
-Los packs son empresas, squads y mind-clones curados que se venden en [squads.sh](https://squads.sh/pt/packs).
+Los packs son empresas, squads y mind-clones curados que se venden en [squads.sh](https://squads.sh/en/packs).
 
 **[Genesis Circle](https://squads.sh/pt/nirvana-os), el bundle fundador, está agotado.** Quien lo compró sigue descargándolo y actualizándolo. Los packs a la venta:
 
-[Starter](https://squads.sh/pt/packs/starter) · [Marketing & Growth](https://squads.sh/pt/packs/marketing-growth) · [Creative Studio](https://squads.sh/pt/packs/creative-studio) · [Web Design](https://squads.sh/pt/packs/web-design) · [Motion Design Genius](https://squads.sh/pt/packs/motion-design-genius) · [Masterpiece](https://squads.sh/pt/packs/masterpiece) · [Creators](https://squads.sh/pt/packs/creators) · [Publishing & Knowledge](https://squads.sh/pt/packs/publishing-knowledge) · [Research & Intelligence](https://squads.sh/pt/packs/research-intelligence) · [Engineering & DevOps](https://squads.sh/pt/packs/engineering-devops) · [Game Development](https://squads.sh/pt/packs/game-development) · [Legal & Compliance](https://squads.sh/pt/packs/legal-compliance) · [Accounting & Consulting](https://squads.sh/pt/packs/accounting-consulting) · [Commerce & Backoffice](https://squads.sh/pt/packs/commerce-backoffice) · [Fintech & Crypto](https://squads.sh/pt/packs/fintech-crypto) · [Health Management](https://squads.sh/pt/packs/health-management) · [Education](https://squads.sh/pt/packs/education) · [Food & Hospitality](https://squads.sh/pt/packs/food-hospitality) · [Real Estate & Construction](https://squads.sh/pt/packs/realestate-construction)
+[Starter](https://squads.sh/en/packs/starter) · [Marketing & Growth](https://squads.sh/en/packs/marketing-growth) · [Creative Studio](https://squads.sh/en/packs/creative-studio) · [Web Design](https://squads.sh/en/packs/web-design) · [Motion Design Genius](https://squads.sh/en/packs/motion-design-genius) · [Masterpiece](https://squads.sh/en/packs/masterpiece) · [Creators](https://squads.sh/en/packs/creators) · [Publishing & Knowledge](https://squads.sh/en/packs/publishing-knowledge) · [Research & Intelligence](https://squads.sh/en/packs/research-intelligence) · [Engineering & DevOps](https://squads.sh/en/packs/engineering-devops) · [Game Development](https://squads.sh/en/packs/game-development) · [Legal & Compliance](https://squads.sh/en/packs/legal-compliance) · [Accounting & Consulting](https://squads.sh/en/packs/accounting-consulting) · [Commerce & Backoffice](https://squads.sh/en/packs/commerce-backoffice) · [Fintech & Crypto](https://squads.sh/en/packs/fintech-crypto) · [Health Management](https://squads.sh/en/packs/health-management) · [Education](https://squads.sh/en/packs/education) · [Food & Hospitality](https://squads.sh/en/packs/food-hospitality) · [Real Estate & Construction](https://squads.sh/en/packs/realestate-construction)
 
-Siempre hay algo nuevo en la tienda: las ofertas relámpago aparecen a menudo, y hay packs especiales a la venta por tiempo limitado. La [página de packs](https://squads.sh/pt/packs) muestra lo que está abierto hoy.
+Siempre hay algo nuevo en la tienda: las ofertas relámpago aparecen a menudo, y hay packs especiales a la venta por tiempo limitado. La [página de packs](https://squads.sh/en/packs) muestra lo que está abierto hoy.
 
 1. Compra el pack en squads.sh y descarga su zip desde tu panel.
 2. Descomprime el archivo completo y abre una terminal en la carpeta que contiene `setup.sh`:
@@ -170,7 +178,7 @@ Siempre hay algo nuevo en la tienda: las ofertas relámpago aparecen a menudo, y
 
 Pídele a tu agente que actualice Nirvana-OS, o ejecuta `nrv update`. Primero hace una copia de `~/.nirvana/skills` y conserva tu configuración y tu contenido. `nrv update --check` dice qué release instalaría sin cambiar nada.
 
-Una actualización nunca lleva el motor a una release más antigua. Un motor estable solo pasa a una estable más nueva, así que un motor 0.14 pasa a la 0.19.6. Una beta pasa a la release mayor más nueva, beta o estable, así que una beta se convierte en la estable que sale después de ella. Después de actualizar el motor, `nrv update` también revisa cada pack instalado que tiene licencia y avisa cuando hay una versión nueva.
+Una actualización nunca lleva el motor a una release más antigua. Un motor estable solo pasa a una estable más nueva, así que un motor 0.14 pasa a la 0.19.30. Una beta pasa a la release mayor más nueva, beta o estable, así que una beta se convierte en la estable que sale después de ella. Después de actualizar el motor, `nrv update` también revisa cada pack instalado que tiene licencia y avisa cuando hay una versión nueva.
 
 ## Betas
 
@@ -236,6 +244,7 @@ Para agentes y usuarios avanzados. `nrv help` lo lista todo; `nrv <command> --he
 | `nrv audit-view <project>` | La cadena de auditoría de una ejecución |
 | `nrv activate <squad>\|--all` | Prepara de antemano el entorno de un squad en `~/.nirvana/envs/<squad>` |
 | `nrv config list\|get\|set\|unset\|explain` | Configuración, con `--global` o `--project` |
+| `nrv skill list\|show\|add\|release\|remove\|search` | El catálogo de Agent Skills del que una ejecución trae skills |
 | `nrv update [--check]` / `nrv update <pack>` | Actualiza el motor / un pack |
 | `nrv validate <squad\|business\|clone> <slug> [--fix]` | Puerta de admisión de una entidad |
 | `nrv team candidates\|init\|sync\|status\|remove\|flow` | Un equipo de agentes armado desde tu biblioteca, en OpenBot, el Bot Mode de Hermes o Claude Code |
@@ -247,7 +256,7 @@ Para agentes y usuarios avanzados. `nrv help` lo lista todo; `nrv <command> --he
 
 **¿Necesito saber programar?** No. Describes resultados en lenguaje simple; tu agente ejecuta Nirvana, y las empresas y squads escriben, revisan y entregan.
 
-**¿Reemplaza a mi agente?** No. Funciona encima de él. El trabajo despachado corre en el runtime de tu sesión a menos que nombres otro: Claude Code, Codex, Antigravity, Pi, Kimi, Grok, Qwen Code u OpenCode.
+**¿Reemplaza a mi agente?** No. Funciona encima de él. El trabajo despachado corre en el runtime de tu sesión a menos que nombres otro: Claude Code, Codex, Antigravity, Pi, Kimi, Grok, Qwen Code, OpenCode o Muse Code.
 
 **¿Dónde vive mi trabajo?** En tu máquina: el contenido en `~/businesses`, `~/squads` y `~/businesses/_library/dna`, los entregables en el `outputs/` de cada proyecto. No hay ninguna nube de Nirvana en el circuito.
 
@@ -267,6 +276,6 @@ Para agentes y usuarios avanzados. `nrv help` lo lista todo; `nrv <command> --he
 
 Autor: **Luiz Gustavo Vieira Rodrigues (gutomec / Prospecteezy)**. Sin coautores.
 
-Licencia: la Nirvana-OS Sustainable Use License (SUL) v1.0. El código fuente está publicado y es abiertamente legible, y el motor es gratis para usar. Es source-available, no una licencia open-source aprobada por la OSI, y ciertos usos comerciales requieren una licencia comercial aparte. Lee [LICENSE](./LICENSE) antes de confiar en cualquier resumen, incluido este.
+Licencia: MIT. El motor es open source: puedes usarlo, modificarlo, distribuirlo y venderlo, manteniendo el aviso de copyright. Las releases hasta la 0.19.18 se publicaron bajo la Nirvana-OS Sustainable Use License (SUL) v1.0. Los packs que se venden en squads.sh tienen su propia licencia, y el nombre Nirvana-OS está cubierto por [TRADEMARK.md](./TRADEMARK.md). Lee [LICENSE](./LICENSE) para el texto completo.
 
-Estado: beta (0.x, actualmente 0.19.6). El motor funciona hoy y se instala en minutos. Espera que la superficie siga moviéndose hasta la 1.0.
+Estado: beta (0.x, actualmente 0.19.30). El motor funciona hoy y se instala en minutos. Espera que la superficie siga moviéndose hasta la 1.0.

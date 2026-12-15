@@ -73,10 +73,10 @@ describe("voices for the request", () => {
   });
 
   test("with the Jev on, it picks among the search's hits and the seats' assigned voices", () => {
-    // A person the request only describes ("o autor de Rápido e Devagar") is often a seat's voice the words never reach.
+    // A person the request only describes ("the author of Thinking, Fast and Slow") is often a seat's voice the words never reach.
     const seen: string[][] = [];
     const rerank = (cands: string[]) => { seen.push(cands); return { ok: true, slug: "copy-legend", confidence: 0.97 }; };
-    const r = requestVoices("## Request (verbatim)\nUm livro na linha do autor de Rápido e Devagar\n", seats as any, library, [], () => [hit("off-topic", true)], 3, { rerank });
+    const r = requestVoices("## Request (verbatim)\nA book in the vein of the author of Thinking, Fast and Slow\n", seats as any, library, [], () => [hit("off-topic", true)], 3, { rerank });
     expect(seen).toEqual([["off-topic", "copy-legend"]]);
     expect(r.voices.map((v) => v.slug)).toEqual(["copy-legend"]);
     expect(r.voices[0].why).toContain("Jev");
@@ -130,6 +130,14 @@ describe("voices for the request", () => {
     const names = [{ slug: "paula-scher", name: "Paula Scher" }];
     const brief = "## Request (verbatim)\nWrite a page\n\n## Decisions\n- Paula Scher did the identity\n";
     expect(requestVoices(brief, [], library, names, () => []).voices).toEqual([]);
+  });
+
+  test("the business folder's limits are data: its path, the forbidden verbs, then what is allowed", () => {
+    const prompt = prepareBusinessSolo(baseArgs()).prompt;
+    const line = prompt.split("\n").find((l) => l.startsWith("- Folder: "))!;
+    expect(line).toContain(`\`${BIZ}\``);
+    expect(line).toContain("Forbidden there: edit, create, delete, rename or move any file.");
+    expect(line.indexOf("Forbidden there")).toBeLessThan(line.indexOf("Allowed there: read what you need."));
   });
 
   test("the prompt lists each clone once, with its folder, and grants the folder", () => {
@@ -216,6 +224,20 @@ describe("the prompt", () => {
     expect(prep.launch.addDirs).toContain(path.join(TMP, "squads", "sq-16"));
   });
 
+  test("the prompt names every file the seats promise, with its seat and whether it blocks", () => {
+    const biz = path.join(TMP, "businesses", "promises");
+    write(path.join(biz, "business.yaml"), "name: promises\n");
+    write(path.join(biz, "employees", "qa-lead.md"), "---\nname: qa-lead\nacceptance:\n  - id: qa_report\n    description: The QA report\n    path: qa/verify-report.json\n    min_bytes: 50\n  - id: no_file\n    description: Reads well\n---\n");
+    write(path.join(biz, "employees", "producer.md"), "---\nname: producer\nacceptance:\n  - id: quote\n    description: A quote when asked\n    path: quote/quote.json\n    blocking: false\n---\n");
+    const prep = prepareBusinessSolo(baseArgs({ slug: "promises", bizDir: biz }));
+    expect(prep.prompt).toContain("## Done when (files the engine checks)");
+    expect(prep.prompt).toContain("- `qa/verify-report.json` · seat `qa-lead` · blocking · at least 50 bytes");
+    expect(prep.prompt).toContain("- `quote/quote.json` · seat `producer` · not blocking");
+    expect(prep.prompt).not.toContain("no_file");
+    // A business that promises no file gets no such section.
+    expect(prepareBusinessSolo(baseArgs()).prompt).not.toContain("files the engine checks");
+  });
+
   test("the business's preferred squads come from business.yaml", () => {
     expect(preferredSquads(BIZ)).toEqual([]);
     expect(preferredSquads(null)).toEqual([]);
@@ -241,9 +263,17 @@ describe("the prompt", () => {
     expect(prompt).toContain(`nrv memory add acme-launch "<fact>" --scope global|project`);
   });
 
+  test("the worker plans its seats and says which one it works as (nrv seat)", () => {
+    const prompt = buildSoloPrompt({ ...baseArgs(), briefFile: "/b/brief.md" }, seats(), [], {});
+    const section = prompt.slice(prompt.indexOf("## Seats"), prompt.indexOf("- `al-ceo`"));
+    expect(section).toContain("run `nrv seat plan <slug> ...` with them in the order you expect, before you work as the first");
+    expect(section).toContain("Each time you start working as a seat, open its file and run `nrv seat <slug>`");
+    expect(section).toContain("to return to a seat later, run `nrv seat <slug>` again");
+  });
+
   test("small: the prompt stays well under the ~10k-token seat prompts it replaces", () => {
     const prompt = buildSoloPrompt({ ...baseArgs(), briefFile: "/b/brief.md" }, seats(), [], {});
-    expect(prompt.length).toBeLessThan(4500);
+    expect(prompt.length).toBeLessThan(4900);
   });
 
   test("no squad picked: the prompt says how to find one without dispatching", () => {

@@ -9,7 +9,8 @@
 [![GitHub stars](https://img.shields.io/github/stars/gutomec/nirvana-os-engine)](https://github.com/gutomec/nirvana-os-engine/stargazers)
 [![version](https://img.shields.io/github/v/release/gutomec/nirvana-os-engine?label=version)](./CHANGELOG.md)
 [![CI](https://github.com/gutomec/nirvana-os-engine/actions/workflows/smoke.yml/badge.svg)](https://github.com/gutomec/nirvana-os-engine/actions/workflows/smoke.yml)
-[![license](https://img.shields.io/badge/license-SUL-lightgrey)](./LICENSE)
+[![license](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
+[![skills.sh](https://skills.sh/b/gutomec/nirvana-os-engine)](https://skills.sh/gutomec/nirvana-os-engine)
 
 **macOS, Linux और WSL**
 
@@ -23,7 +24,7 @@ curl -fsSL https://gutomec.github.io/nirvana-os-engine/install.sh | bash
 irm https://gutomec.github.io/nirvana-os-engine/install.ps1 | iex
 ```
 
-[दस्तावेज़ीकरण](https://gutomec.github.io/nirvana-os-engine/) · [Packs](https://squads.sh/pt/packs) · [सचित्र इंस्टॉल](https://gutomec.github.io/nirvana-os-engine/install.html) · [Beta](https://gutomec.github.io/nirvana-os-engine/beta.html) · [Changelog](./CHANGELOG.md)
+[दस्तावेज़ीकरण](https://gutomec.github.io/nirvana-os-engine/) · [Packs](https://squads.sh/en/packs) · [सचित्र इंस्टॉल](https://gutomec.github.io/nirvana-os-engine/install.html) · [Beta](https://gutomec.github.io/nirvana-os-engine/beta.html) · [Changelog](./CHANGELOG.md)
 
 **इसे अपनी भाषा में पढ़ें:** [English](./README.md) · [Português](./README.pt-BR.md) · [Español](./README.es.md) · [中文](./README.zh.md) · [हिन्दी](./README.hi.md) · [العربية](./README.ar.md)
 
@@ -47,11 +48,11 @@ Nirvana-OS एक Bun-नेटिव, रनटाइम-अज्ञेय म
 | **Squads** | पोर्टेबल एजेंट टीमें, जिनमें एजेंट, tasks और workflows हैं जिन्हें डिस्पैच किया गया एजेंट अपनी पद्धति के रूप में अपनाता है | `~/squads/` |
 | **Mind-clones** | पाँच परतों में पर्सोना DNA, ताकि एक एजेंट किसी ख़ास विशेषज्ञ की पद्धति से सोचे और लिखे | `~/businesses/_library/dna/` |
 
-इंजन बिना कंटेंट के आता है। आप अपने एजेंट से कहकर कंपनियाँ, squads और clones बनाते हैं, या [squads.sh](https://squads.sh/pt/packs) से एक pack इंस्टॉल करते हैं।
+इंजन बिना कंटेंट के आता है। आप अपने एजेंट से कहकर कंपनियाँ, squads और clones बनाते हैं, या [squads.sh](https://squads.sh/en/packs) से एक pack इंस्टॉल करते हैं।
 
 ## इंस्टॉल
 
-यह README 0.19.6 के बारे में है, जो मौजूदा **स्टेबल** release है और जिसे इस पेज के ऊपर दी गई एक-लाइन कमांड इंस्टॉल करती है। Node की ज़रूरत नहीं है। अगर [Bun](https://bun.sh) नहीं है, तो दोनों में से कोई भी इंस्टॉलर उसे बिना sudo और बिना एडमिन अधिकारों के आपके यूज़र फ़ोल्डर (`~/.bun`) में रख देता है और आगे बढ़ता है।
+यह README 0.19.30 के बारे में है, जो मौजूदा **स्टेबल** release है और जिसे इस पेज के ऊपर दी गई एक-लाइन कमांड इंस्टॉल करती है। Node की ज़रूरत नहीं है। अगर [Bun](https://bun.sh) नहीं है, तो दोनों में से कोई भी इंस्टॉलर उसे बिना sudo और बिना एडमिन अधिकारों के आपके यूज़र फ़ोल्डर (`~/.bun`) में रख देता है और आगे बढ़ता है।
 
 चलाने से पहले:
 
@@ -68,11 +69,11 @@ Nirvana-OS एक Bun-नेटिव, रनटाइम-अज्ञेय म
 - Claude Code, Antigravity और Codex में ऑडिट hooks;
 - खाली कंटेंट फ़ोल्डर `~/squads`, `~/businesses` और `~/businesses/_library/dna`।
 
-इसे दोबारा चलाना सुरक्षित है। **टर्मिनल बंद करें और नया खोलें** ताकि `nrv` आपके PATH पर हो, और `nrv --version` से जाँचें; यह `0.19.6` दिखाता है। फिर अपने एजेंट से कहें: *"जाँचो कि Nirvana-OS सही तरह से इंस्टॉल हुआ है।"* वह `nrv doctor` चलाता है। Exit 1 का मतलब सिर्फ़ चेतावनियाँ है; exit 2 बताता है कि क्या फ़ेल हुआ।
+इसे दोबारा चलाना सुरक्षित है। **टर्मिनल बंद करें और नया खोलें** ताकि `nrv` आपके PATH पर हो, और `nrv --version` से जाँचें; यह `0.19.30` दिखाता है। फिर अपने एजेंट से कहें: *"जाँचो कि Nirvana-OS सही तरह से इंस्टॉल हुआ है।"* वह `nrv doctor` चलाता है। Exit 1 का मतलब सिर्फ़ चेतावनियाँ है; exit 2 बताता है कि क्या फ़ेल हुआ।
 
 `curl | bash` के ज़रिए इंस्टॉलर कोई सवाल नहीं पूछता। इंस्टॉल के समय परफ़ॉर्मेंस प्रोफ़ाइल चुनने के लिए उसे आगे पास करें: आख़िरी `bash` की जगह `bash -s -- --profile=balanced` लिखें। आप इसे बाद में अपने एजेंट से कहकर भी सेट कर सकते हैं ([सेटिंग्स](#सेटिंग्स) देखें)।
 
-हर सिस्टम के लिए चरण-दर-चरण गाइड [डॉक्यूमेंटेशन साइट](https://gutomec.github.io/nirvana-os-engine/install.html) (पुर्तगाली में) पर है, साथ में [beta के लिए एक पेज](https://gutomec.github.io/nirvana-os-engine/beta.html), और [INSTALL.md](./INSTALL.md) में भी, दूसरे रास्तों के साथ (skills.sh के ज़रिए `nirvana` skill, क्लोन से इंस्टॉल)।
+हर सिस्टम के लिए चरण-दर-चरण गाइड [डॉक्यूमेंटेशन साइट](https://gutomec.github.io/nirvana-os-engine/install.html) पर है, साथ में [beta के लिए एक पेज](https://gutomec.github.io/nirvana-os-engine/beta.html), और [INSTALL.md](./INSTALL.md) में भी, दूसरे रास्तों के साथ (skills.sh के ज़रिए `nirvana` skill, क्लोन से इंस्टॉल)।
 
 ## प्रोजेक्ट शुरू करें
 
@@ -102,6 +103,7 @@ Nirvana-OS एक Bun-नेटिव, रनटाइम-अज्ञेय म
 | "Nirvana-OS अपडेट करो।" | `nrv update` |
 | "मेरा Genesis Circle pack अपडेट करो।" | `nrv update genesis-circle` |
 | "Nirvana को economy मोड में डालो।" | `nrv config set execution.profile economy --global` |
+| "इस रन में pdf स्किल इस्तेमाल करो।" | `nrv dispatch … --exec --skill pdf` |
 
 बड़े अनुरोध भी इसी तरह काम करते हैं:
 
@@ -140,15 +142,21 @@ Nirvana-OS का उपयोग करके एक लॉन्च पैक�
 
 एक बात आपके हाथ में रहती है। OpenBot का एजेंट दूसरे एजेंटों को तभी जवाब देता है जब आप उसके लिए **Local scripts** चालू करते हैं (Agent settings → Rules → Permissions); कोई एजेंट इसे आपके लिए चालू नहीं कर सकता। टीम तुरंत बन जाती है: तैयार होने पर आप देखते हैं कि उसमें कौन है, और कोई भी बदलाव बाद में माँगते हैं।
 
+## ज़रूरत पर स्किल्स
+
+एक रन Claude Code, Codex या किसी और रनटाइम में कुछ भी इंस्टॉल किए बिना [Agent Skills](https://agentskills.io/specification) ला सकता है। आपके रनटाइम में आपके इंस्टॉल किए सारे टूल, MCP सर्वर और स्किल्स बने रहते हैं, और रन की स्किल्स उनके ऊपर जुड़ती हैं: वे उसी रन के लिए आपके प्रोजेक्ट से बाहर कॉपी होती हैं, और worker उन्हें पाथ से पढ़ता है।
+
+एक रन वे स्किल्स लाता है जिनका आप नाम लेते हैं (*"इस रन में pdf स्किल इस्तेमाल करो"*, `--skill <id या owner/repo#name>`), जो उसका बिज़नेस, उसकी सीटें या उसका squad `skills:` में लिखते हैं, और `balanced` प्रोफ़ाइल में कैटलॉग से अधिकतम दो और, उस हिस्से के लिए जो पहले वाली नहीं संभालतीं। कैटलॉग में न मिलने वाला नाम skills.sh पर खोजा जाता है। `nrv skill list`, `add`, `search` और `remove` कैटलॉग संभालते हैं; सेटिंग्स और होस्ट ऐप क्या पढ़ता है, इसके साथ पूरा संदर्भ [docs/skills.md](./docs/skills.md) में है।
+
 ## Packs
 
-Packs क्यूरेट की गई कंपनियाँ, squads और mind-clones हैं, जो [squads.sh](https://squads.sh/pt/packs) पर बिकते हैं।
+Packs क्यूरेट की गई कंपनियाँ, squads और mind-clones हैं, जो [squads.sh](https://squads.sh/en/packs) पर बिकते हैं।
 
 **संस्थापक बंडल [Genesis Circle](https://squads.sh/pt/nirvana-os) बिक चुका है।** जिन्होंने इसे ख़रीदा है, वे इसे डाउनलोड और अपडेट करते रह सकते हैं। बिक्री पर उपलब्ध packs:
 
-[Starter](https://squads.sh/pt/packs/starter) · [Marketing & Growth](https://squads.sh/pt/packs/marketing-growth) · [Creative Studio](https://squads.sh/pt/packs/creative-studio) · [Web Design](https://squads.sh/pt/packs/web-design) · [Motion Design Genius](https://squads.sh/pt/packs/motion-design-genius) · [Masterpiece](https://squads.sh/pt/packs/masterpiece) · [Creators](https://squads.sh/pt/packs/creators) · [Publishing & Knowledge](https://squads.sh/pt/packs/publishing-knowledge) · [Research & Intelligence](https://squads.sh/pt/packs/research-intelligence) · [Engineering & DevOps](https://squads.sh/pt/packs/engineering-devops) · [Game Development](https://squads.sh/pt/packs/game-development) · [Legal & Compliance](https://squads.sh/pt/packs/legal-compliance) · [Accounting & Consulting](https://squads.sh/pt/packs/accounting-consulting) · [Commerce & Backoffice](https://squads.sh/pt/packs/commerce-backoffice) · [Fintech & Crypto](https://squads.sh/pt/packs/fintech-crypto) · [Health Management](https://squads.sh/pt/packs/health-management) · [Education](https://squads.sh/pt/packs/education) · [Food & Hospitality](https://squads.sh/pt/packs/food-hospitality) · [Real Estate & Construction](https://squads.sh/pt/packs/realestate-construction)
+[Starter](https://squads.sh/en/packs/starter) · [Marketing & Growth](https://squads.sh/en/packs/marketing-growth) · [Creative Studio](https://squads.sh/en/packs/creative-studio) · [Web Design](https://squads.sh/en/packs/web-design) · [Motion Design Genius](https://squads.sh/en/packs/motion-design-genius) · [Masterpiece](https://squads.sh/en/packs/masterpiece) · [Creators](https://squads.sh/en/packs/creators) · [Publishing & Knowledge](https://squads.sh/en/packs/publishing-knowledge) · [Research & Intelligence](https://squads.sh/en/packs/research-intelligence) · [Engineering & DevOps](https://squads.sh/en/packs/engineering-devops) · [Game Development](https://squads.sh/en/packs/game-development) · [Legal & Compliance](https://squads.sh/en/packs/legal-compliance) · [Accounting & Consulting](https://squads.sh/en/packs/accounting-consulting) · [Commerce & Backoffice](https://squads.sh/en/packs/commerce-backoffice) · [Fintech & Crypto](https://squads.sh/en/packs/fintech-crypto) · [Health Management](https://squads.sh/en/packs/health-management) · [Education](https://squads.sh/en/packs/education) · [Food & Hospitality](https://squads.sh/en/packs/food-hospitality) · [Real Estate & Construction](https://squads.sh/en/packs/realestate-construction)
 
-स्टोर में हमेशा कुछ नया होता है: फ़्लैश सेल अक्सर आती हैं, और विशेष packs सीमित समय के लिए बिकते हैं। [packs पेज](https://squads.sh/pt/packs) दिखाता है कि आज क्या खुला है।
+स्टोर में हमेशा कुछ नया होता है: फ़्लैश सेल अक्सर आती हैं, और विशेष packs सीमित समय के लिए बिकते हैं। [packs पेज](https://squads.sh/en/packs) दिखाता है कि आज क्या खुला है।
 
 1. squads.sh पर pack ख़रीदें और अपने डैशबोर्ड से उसकी zip डाउनलोड करें।
 2. पूरा आर्काइव अनज़िप करें और उस फ़ोल्डर में टर्मिनल खोलें जिसमें `setup.sh` है:
@@ -170,7 +178,7 @@ Packs क्यूरेट की गई कंपनियाँ, squads औ�
 
 अपने एजेंट से Nirvana-OS अपडेट करने को कहें, या `nrv update` चलाएँ। यह पहले `~/.nirvana/skills` का बैकअप लेता है और आपकी सेटिंग्स और कंटेंट रखता है। `nrv update --check` बिना कुछ बदले बताता है कि वह कौन-सा release इंस्टॉल करेगा।
 
-अपडेट इंजन को कभी पुराने release पर नहीं ले जाता। स्टेबल इंजन सिर्फ़ नए स्टेबल पर जाता है, इसलिए 0.14 इंजन 0.19.6 पर जाता है। Beta सबसे नए बड़े release पर जाता है, beta हो या स्टेबल, इसलिए beta उसके बाद आने वाला स्टेबल बन जाता है। इंजन अपडेट के बाद `nrv update` लाइसेंस वाले हर इंस्टॉल किए गए pack की भी जाँच करता है और नया वर्ज़न होने पर बताता है।
+अपडेट इंजन को कभी पुराने release पर नहीं ले जाता। स्टेबल इंजन सिर्फ़ नए स्टेबल पर जाता है, इसलिए 0.14 इंजन 0.19.30 पर जाता है। Beta सबसे नए बड़े release पर जाता है, beta हो या स्टेबल, इसलिए beta उसके बाद आने वाला स्टेबल बन जाता है। इंजन अपडेट के बाद `nrv update` लाइसेंस वाले हर इंस्टॉल किए गए pack की भी जाँच करता है और नया वर्ज़न होने पर बताता है।
 
 ## Betas
 
@@ -236,6 +244,7 @@ Beta पर आने के बाद, `nrv update` और हर pack setup �
 | `nrv audit-view <project>` | एक रन की ऑडिट श्रृंखला |
 | `nrv activate <squad>\|--all` | किसी squad का environment पहले से `~/.nirvana/envs/<squad>` में तैयार करता है |
 | `nrv config list\|get\|set\|unset\|explain` | सेटिंग्स, `--global` या `--project` के साथ |
+| `nrv skill list\|show\|add\|release\|remove\|search` | Agent Skills का कैटलॉग जिससे रन स्किल्स लाता है |
 | `nrv update [--check]` / `nrv update <pack>` | इंजन / एक pack अपडेट करता है |
 | `nrv validate <squad\|business\|clone> <slug> [--fix]` | एक एंटिटी का प्रवेश द्वार |
 | `nrv team candidates\|init\|sync\|status\|remove\|flow` | आपकी लाइब्रेरी से बनी एजेंटों की टीम, OpenBot, Hermes के Bot Mode या Claude Code पर |
@@ -247,7 +256,7 @@ Beta पर आने के बाद, `nrv update` और हर pack setup �
 
 **क्या मुझे कोड करना आना चाहिए?** नहीं। आप सादी भाषा में परिणाम बताते हैं; आपका एजेंट Nirvana चलाता है, और कंपनियाँ और squads लिखते, जाँचते और डिलिवर करते हैं।
 
-**क्या यह मेरे एजेंट की जगह लेता है?** नहीं। यह उसके ऊपर चलता है। डिस्पैच किया गया काम आपके सत्र के रनटाइम पर चलता है, जब तक आप कोई दूसरा न बताएँ: Claude Code, Codex, Antigravity, Pi, Kimi, Grok, Qwen Code या OpenCode।
+**क्या यह मेरे एजेंट की जगह लेता है?** नहीं। यह उसके ऊपर चलता है। डिस्पैच किया गया काम आपके सत्र के रनटाइम पर चलता है, जब तक आप कोई दूसरा न बताएँ: Claude Code, Codex, Antigravity, Pi, Kimi, Grok, Qwen Code, OpenCode या Muse Code।
 
 **मेरा काम कहाँ रहता है?** आपकी मशीन पर: कंटेंट `~/businesses`, `~/squads` और `~/businesses/_library/dna` में, डिलिवरेबल हर प्रोजेक्ट के `outputs/` में। लूप में कोई Nirvana क्लाउड नहीं है।
 
@@ -267,6 +276,6 @@ Beta पर आने के बाद, `nrv update` और हर pack setup �
 
 लेखक: **Luiz Gustavo Vieira Rodrigues (gutomec / Prospecteezy)**। कोई सह-लेखक नहीं।
 
-लाइसेंस: Nirvana-OS Sustainable Use License (SUL) v1.0। स्रोत प्रकाशित और खुले तौर पर पठनीय है, और इंजन उपयोग के लिए मुफ़्त है। यह source-available है, OSI-अनुमोदित ओपन-सोर्स लाइसेंस नहीं, और कुछ व्यावसायिक उपयोगों के लिए अलग व्यावसायिक लाइसेंस चाहिए। किसी भी सारांश पर, इस पर भी, भरोसा करने से पहले [LICENSE](./LICENSE) पढ़ें।
+लाइसेंस: MIT। इंजन ओपन-सोर्स है: आप कॉपीराइट सूचना बनाए रखते हुए इसका उपयोग, बदलाव, वितरण और बिक्री कर सकते हैं। 0.19.18 तक की releases Nirvana-OS Sustainable Use License (SUL) v1.0 के तहत प्रकाशित हुई थीं। squads.sh पर बिकने वाले packs का अपना लाइसेंस है, और Nirvana-OS नाम [TRADEMARK.md](./TRADEMARK.md) के अंतर्गत आता है। पूरा पाठ [LICENSE](./LICENSE) में पढ़ें।
 
-स्थिति: beta (0.x, अभी 0.19.6)। इंजन आज काम करता है और मिनटों में इंस्टॉल होता है। 1.0 तक सतह के बदलते रहने की उम्मीद रखें।
+स्थिति: beta (0.x, अभी 0.19.30)। इंजन आज काम करता है और मिनटों में इंस्टॉल होता है। 1.0 तक सतह के बदलते रहने की उम्मीद रखें।

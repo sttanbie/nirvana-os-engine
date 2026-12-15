@@ -242,7 +242,7 @@ features_required: [audit_trail]        # from the closed Feature enum of the va
 features_optional: [hooks]              # free strings
 ```
 
-`runtime` is one of `claude-code`, `codex`, `antigravity-cli`, `antigravity`, `gemini-cli`, `pi`, `kimi-cli`, `grok-cli`, `qwen-code`, `opencode`, `cursor`, `openclaw`. `gemini-cli` is still accepted so manifests written while it was a runtime keep validating, but it is no longer a runtime and a run never selects it. A template that still lists `runtime_requirements` as the skeleton gets `runtime_requirements_default`.
+`runtime` is one of `claude-code`, `codex`, `antigravity-cli`, `antigravity`, `gemini-cli`, `pi`, `kimi-cli`, `grok-cli`, `qwen-code`, `opencode`, `muse-code`, `cursor`, `openclaw`. `gemini-cli` is still accepted so manifests written while it was a runtime keep validating, but it is no longer a runtime and a run never selects it. A template that still lists `runtime_requirements` as the skeleton gets `runtime_requirements_default`.
 
 ### 6.6 Environment
 
@@ -281,8 +281,8 @@ The router picks a business by BM25 over a document built from the manifest, so 
 | Field | Cardinality | Rule |
 |---|---|---|
 | `produces[]` | 1-60 | Artifact-type slugs, kebab-case, 3 to 80 characters. What leaves the business, not what it does. |
-| `keywords[]` | at most 100 | Multilingual synonym groups, 2 to 60 characters each: EN and PT (and ES when natural), with and without accents as separate entries. |
-| `example_briefs[]` | 3-30 | Symptom phrases as the owner would write them, 20 to 1000 characters. At least one English and one Portuguese; conjugated and infinitive forms. |
+| `keywords[]` | at most 100 | Synonym groups, 2 to 60 characters each: English first, plus the forms of any other language the business's users write in, with and without accents as separate entries. |
+| `example_briefs[]` | 3-30 | Symptom phrases as the owner would write them, 20 to 1000 characters. At least one in English; other languages optional. Cover the verb forms people type. |
 | `not_for[]` | at most 40 | Exclusion fences, 5 to 80 characters, 2 to 4 content words, no parentheses, no explanatory suffix. |
 
 `not_for` is loaded by the registry, indexed in the business's routing document and printed in the routing digest.
@@ -436,7 +436,7 @@ A seat with `type: mind_clone` takes its identity from a clone in the library. I
 
 The business agent receives a map of the seats, one line each: slug, role, file path and the voices (clones) the seat pins or hints at.
 
-- To work as a seat, the agent **opens its file first**.
+- To work as a seat, the agent **opens its file first** and runs `nrv seat <slug>`, after naming the seats it expects to play with `nrv seat plan <slug> ...`, so whoever follows the run sees which seat works now (the roster is the run's `_TEAM.json`).
 - To write in a clone's voice, it **opens that clone's persona files first** and never claims a voice it did not load. A clone listed as "not installed" is a defect the gate also catches for pins (`pinned_clone_unresolved`).
 - Only `name`, `role`, `pinned_mind_clones`, `assigned_mind_clones` and `squads_authorized` are read from the frontmatter by the engine when it builds that map. A seat whose frontmatter does not parse still appears, by its file name.
 
@@ -698,7 +698,7 @@ The worker then:
 1. Works in **phases** and keeps `_work/PROGRESS.md` current: decisions taken, what is done (with paths), what is next. If its context is compacted, the brief and `PROGRESS.md` are how it continues.
 2. **Reads with purpose**: it locates with a search, reads the part it needs, batches independent reads, and does not print back a file it just wrote.
 3. Writes **deliverables under the outputs root** and working files under `_work/`. Work the brief places in another folder (a project to review or fix, a new project to create) is done there, and every path it created or changed is listed in the summary. `participation.json` sits in the run folder on purpose.
-4. Writes deliverables in the **language of the request**.
+4. Writes deliverables in the **language of the request**; a document governed by local law (a contract, a filing, a public bid) in the language of that jurisdiction. Code, identifiers and file names are in English.
 5. Delivers the whole of its part and nothing beyond it. Anything beyond goes into the summary as a note.
 6. Plays seats by opening their files, writes in a clone's voice only after loading its persona, and uses squads through their cards (§13.3).
 

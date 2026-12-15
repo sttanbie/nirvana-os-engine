@@ -16,7 +16,9 @@
 #   nrv index                             → re-index squads + businesses
 #   nrv deps [scan|adopt|link|install|env] → the one home every dependency installs into (~/.nirvana)
 #   nrv config list|get|set|unset|explain → operational settings (value + origin per key)
-#   nrv init <target_dir> [--copy]        → bootstrap a new Nirvana project
+#   nrv init <target_dir> [--copy]        → bootstrap a new Nirvana project (--blueprint <slug>: born from a blueprint)
+#   nrv blueprint new|validate|install|list|show|release|export|remove|status|update|check
+#                                         → blueprints: the plants projects are born from
 #   nrv validate-mind-clones              → audit the mind-clone library (alias of validate mind-clone --all)
 #   nrv help                              → list all sub-commands
 
@@ -219,6 +221,8 @@ case "$cmd" in
     exec "$BUN_BIN" "$SKILLS/squads/scripts/migrate-squad.ts" "$@" ;;
   memory|mem)
     exec "$BUN_BIN" "$SKILLS/harness/scripts/memory.ts" "$@" ;;
+  lessons|lesson)
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/lessons.ts" "$@" ;;
   gate)
     # nrv gate <rubric> <args>… — currently only voice-fidelity is wired
     case "${1:-}" in
@@ -259,6 +263,10 @@ case "$cmd" in
     exec "$BUN_BIN" "$SKILLS/harness/scripts/run-track.ts" "$@" ;;
   job|jobs)
     exec "$BUN_BIN" "$SKILLS/harness/scripts/job.ts" "$@" ;;
+  skill|skills)
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/skill.ts" "$@" ;;
+  schedule|schedules)
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/schedule.ts" "$@" ;;
   mcp)
     exec "$BUN_BIN" "$SKILLS/harness/scripts/mcp.ts" "$@" ;;
   multi-target|mt)
@@ -297,8 +305,18 @@ case "$cmd" in
     exec "$BUN_BIN" "$SKILLS/harness/scripts/export.ts" "$@" ;;
   ask)
     exec "$BUN_BIN" "$SKILLS/harness/scripts/ask.ts" "$@" ;;
+  ask-person)
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/ask-person.ts" "$@" ;;
+  seat)
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/seat.ts" "$@" ;;
+  scaffold)
+    exec "$BUN_BIN" "$SKILLS/_shared/scripts/scaffold.ts" "$@" ;;
+  schema)
+    exec "$BUN_BIN" "$SKILLS/_shared/scripts/schema.ts" "$@" ;;
   exec)
     exec "$BUN_BIN" "$SKILLS/harness/scripts/exec.ts" "$@" ;;
+  muse-app)
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/muse-app.ts" "$@" ;;
   build-catalog)
     exec "$BUN_BIN" "$SKILLS/harness/scripts/build-catalog.ts" "$@" ;;
   eval-recall)
@@ -333,6 +351,12 @@ case "$cmd" in
     exec "$BUN_BIN" "$SKILLS/harness/scripts/team.ts" "$@" ;;
   bot|bots)
     exec "$BUN_BIN" "$SKILLS/harness/scripts/bot.ts" "$@" ;;
+  service|services)
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/service.ts" "$@" ;;
+  blueprint|blueprints)
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/blueprint.ts" "$@" ;;
+  hosts|host)
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/hosts.ts" "$@" ;;
   performance|perf)
     exec "$BUN_BIN" "$SKILLS/harness/scripts/performance.ts" "$@" ;;
 

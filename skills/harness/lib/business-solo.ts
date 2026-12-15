@@ -29,6 +29,7 @@ import { readEntityMemory } from "../../_shared/lib/entity-memory.ts";
 import { loadCloneRegistry, resolveClonePersona } from "../../_shared/lib/clone-resolver.ts";
 import { scopeGuard } from "../../_shared/lib/scope-guard.ts";
 import { runFolderOf } from "../../_shared/lib/run-workspace.ts";
+import { endSeat, writeTeam, type TeamMember } from "../../_shared/lib/run-seat.ts";
 import { writeSquadCards } from "../../_shared/lib/work-cards.ts";
 import { squadRunEnv } from "../../_shared/lib/squad-env.ts";
 import { findCloneForTask, type CloneHit } from "../../_shared/lib/clone-search.ts";
@@ -39,6 +40,8 @@ import { jevVoiceRerank } from "./jev-voice.ts";
 import { jevEnabled } from "../../_shared/lib/typesafe-client.ts";
 import { cloneNamesOf } from "./clone-names.ts";
 import { recordCloneGap } from "../../_shared/lib/clone-gaps.ts";
+import { readAcceptance } from "../../businesses/lib/acceptance.ts";
+import { seatLessonsSection } from "./seat-lessons.ts";
 
 export interface SeatVoice { slug: string; name?: string; dir: string | null; files: string[]; pinned?: boolean }
 
@@ -263,7 +266,7 @@ export function requestVoices(
 ): { voices: RequestVoice[]; missing: string[]; ambiguous: VoiceSelection["ambiguous"]; overflow: string[]; how: VoiceSelection["how"] } {
   const sel = selectVoices({
     // The seats' assigned voices are candidates too: a person the request only
-    // describes ("o autor de Rápido e Devagar") is often one of them.
+    // describes ("the author of Thinking, Fast and Slow") is often one of them.
     ...(opts.rerank ? { rerank: opts.rerank, rerankCandidates: seats.flatMap((s) => s.voices.filter((v) => !v.pinned).map((v) => v.slug)) } : {}),
     brief, names, search, limit,
     installed: (slug) => cloneLookup(slug) !== null,
@@ -410,6 +413,21 @@ export interface SoloExtras {
   altitude?: BriefAltitude;
   /** The file holding the user's words, when the brief's Request names one. */
   requestFile?: string | null;
+  /** The files the seats promise in `acceptance[]` (Business Protocol 2.0 §11): verify-deliverable checks them. */
+  promisedFiles?: PromisedFile[];
+  /** The seats' accepted lessons from earlier corrections (seat-lessons.ts), as a prompt section. */
+  seatLessons?: string;
+}
+
+/** One file a seat's acceptance criterion promises, as the worker is told about it. */
+export interface PromisedFile { path: string; seat: string; blocking: boolean; minBytes?: number }
+
+/** The acceptance criteria of the business that name a `path`, per seat. */
+export function promisedFilesOf(bizDir: string): PromisedFile[] {
+  return readAcceptance(bizDir).entries.filter((e) => e.path).map((e) => ({
+    path: e.path as string, seat: e.employee, blocking: e.blocking,
+    ...(typeof e.min_bytes === "number" ? { minBytes: e.min_bytes } : {}),
+  }));
 }
 
 /** The prompt of the one agent that is the business: a map, never pasted content. */
@@ -435,13 +453,17 @@ export function buildSoloPrompt(
   lines.push("");
 
   lines.push("## The business", "");
-  lines.push(`- Folder: \`${args.bizDir}\` (business.yaml, org-chart.yaml, employees/). Read what you need; do not change it.`);
+  lines.push(`- Folder: \`${args.bizDir}\` (business.yaml, org-chart.yaml, employees/). Forbidden there: edit, create, delete, rename or move any file. Allowed there: read what you need.`);
   if (memoryDirs.length) lines.push(`- Memory from earlier runs: ${memoryDirs.map((d) => `\`${d}\``).join(", ")}. Honor what it records.`);
   if (extras.memoryNewer) lines.push(`- The business's own \`${extras.memoryNewer.dir}\` is newer than, or different from, that memory (${extras.memoryNewer.files.join(", ")}): read it too, and where the two disagree say which you followed.`);
   lines.push(`- To record a lesson for later runs: \`nrv memory add ${args.slug} "<fact>" --scope global|project\` (global: true of the business in any project; project: only this engagement).`);
   lines.push("");
 
-  lines.push("## Seats", "", "To work as a seat, open its file first.", "");
+  lines.push(
+    "## Seats", "",
+    "Once the brief is read and you know the seats this request needs, run `nrv seat plan <slug> ...` with them in the order you expect, before you work as the first. Each time you start working as a seat, open its file and run `nrv seat <slug>`; to return to a seat later, run `nrv seat <slug>` again.",
+    "",
+  );
   for (const s of seats) {
     const own = s.voices.length ? s.voices.map((v) => `\`${v.slug}\``).join(", ")
       : s.fit?.kind === "library" ? `none of its own; best fit for this request: \`${s.fit.slug}\``
@@ -449,6 +471,7 @@ export function buildSoloPrompt(
     lines.push(`- \`${s.slug}\`${s.role ? ` (${s.role})` : ""}: \`${s.file}\` · voices: ${own}`);
   }
   lines.push("");
+  if (extras.seatLessons) lines.push(extras.seatLessons, "");
   const toCreate = seats.filter((s) => s.fit?.kind === "create");
   if (toCreate.length) {
     lines.push("## Seats with no clone", "", "No clone in the library fits these seats' part of this request. Before you work as one of them, create a simple, effective clone for that work and use it:", "");
@@ -493,6 +516,17 @@ export function buildSoloPrompt(
     lines.push("");
   }
 
+  if (extras.promisedFiles?.length) {
+    lines.push(
+      "## Done when (files the engine checks)", "",
+      `When you finish, the engine checks that each file below exists under \`${args.outputsRoot}\` (a relative path is relative to it) and is not a stub. Only the seats you name in participation.json are checked. A blocking file missing for a seat you played sends the run back to you; a non-blocking one is reported as a warning.`, "",
+    );
+    for (const f of extras.promisedFiles) {
+      lines.push(`- \`${f.path}\` · seat \`${f.seat}\` · ${f.blocking ? "blocking" : "not blocking"}${f.minBytes !== undefined ? ` · at least ${f.minBytes} bytes` : ""}`);
+    }
+    lines.push("");
+  }
+
   lines.push("## Squads", "");
   const cards = Object.entries(squadCards);
   lines.push("You use a squad by reading its card and working as its agents. You never dispatch it.", "");
@@ -508,7 +542,7 @@ export function buildSoloPrompt(
     `1. Work in phases. Keep \`${progress}\` current: decisions taken, what is done (with paths), what is next. Update it at every milestone. If your context is compacted, the brief and PROGRESS.md are how you carry on.`,
     "2. Read with purpose: locate with a search, then read the part you need. Put independent reads in the same turn. Do not print back a file you just wrote.",
     `3. Deliverables go under \`${args.outputsRoot}\`, working files under \`${workDir(args.outputsRoot)}\`; a copy of the brief or of an input is a working file, never a deliverable (the gate judges every file beside the deliverables as one). When the brief's work lives in another folder (a project to review or fix, a new project to create), do that work there and list every path you created or changed in the summary. participation.json goes where the end of this prompt names it.`,
-    "4. Deliverables follow the language of the request.",
+    "4. Deliverables follow the language of the request; a document governed by local law, that jurisdiction's. Code and file names are in English.",
     "5. Deliver the whole of your part and nothing beyond it. Anything beyond it goes in the summary as a note.",
     "",
   );
@@ -537,6 +571,30 @@ export function seatsPlayed(projectDir: string, seats: Seat[]): string[] {
     const listed = (Array.isArray(d?.seats) ? d.seats : []).map((s: any) => String(typeof s === "string" ? s : s?.seat ?? s?.slug ?? ""));
     return [...new Set(listed.filter((s: string) => known.has(s)))] as string[];
   } catch { return []; }
+}
+
+/** At most this many files of a seat reach its credit. */
+export const SEAT_FILES_CREDITED = 20;
+
+/** The files each seat declares it delivered, from participation.json, paths as written. */
+export function seatFiles(projectDir: string): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  try {
+    const d = JSON.parse(fs.readFileSync(participationFile(projectDir), "utf8"));
+    for (const s of Array.isArray(d?.seats) ? d.seats : []) {
+      const seat = String(s?.seat ?? s?.slug ?? "").trim();
+      if (!seat || !Array.isArray(s?.files)) continue;
+      const files = out.get(seat) ?? [];
+      for (const f of s.files) if (typeof f === "string" && f.trim() && !files.includes(f.trim())) files.push(f.trim());
+      out.set(seat, files.slice(0, SEAT_FILES_CREDITED));
+    }
+  } catch { /* no declaration: no files */ }
+  return out;
+}
+
+/** The business's members for whoever follows the run (run-seat.ts): each seat, named by its role. */
+export function seatRoster(seats: Seat[]): TeamMember[] {
+  return seats.map((s) => ({ id: s.slug, name: s.role || s.slug }));
 }
 
 /** Cards the worker declares it created for a seat with no clone, from participation.json. */
@@ -574,7 +632,8 @@ export function creditSoloRun(o: {
 }): string[] {
   const base = { trace_id: o.projectId, project_id: o.projectId, business_slug: o.slug };
   const played = seatsPlayed(o.projectDir, o.seats);
-  for (const seat of played) o.emit("x_seat_credited", { ...base, employee: seat, evidence: "declared", runtime: o.runtime });
+  const files = seatFiles(o.projectDir);
+  for (const seat of played) o.emit("x_seat_credited", { ...base, employee: seat, evidence: "declared", runtime: o.runtime, files: files.get(seat) ?? [] });
   const seatVoices = new Set(o.seats.flatMap((s) => s.voices.map((v) => v.slug)));
   const offered = new Set(o.voices.map((v) => v.slug));
   const fitted = new Set(o.seats.flatMap((s) => (s.fit?.kind === "library" ? [s.fit.slug] : [])));
@@ -664,7 +723,8 @@ export function prepareBusinessSolo(args: BusinessSoloArgs): PreparedSolo {
   const userWordsDir = userWords ? path.dirname(userWords) : null;
   const prompt = buildSoloPrompt({ ...args, briefFile }, seats, memory.dirs, squadCards, voices, {
     memoryNewer: memory.newer, inputs, missingVoices, authorizedSquads: authorized, unsettledVoices, seatVoicesListed,
-    altitude: briefAltitude({ cwd: args.projectRoot }), requestFile: userWords,
+    altitude: briefAltitude({ cwd: args.projectRoot }), requestFile: userWords, promisedFiles: promisedFilesOf(args.bizDir),
+    seatLessons: seatLessonsSection(args.slug, seats.map((s) => s.slug)),
   }) + "\n\n" + scopeGuard();
   fs.writeFileSync(path.join(args.projectDir, "solo-prompt.md"), prompt);
   // What the worker may touch: the run, the business, its voices, the squads
@@ -681,6 +741,8 @@ export function prepareBusinessSolo(args: BusinessSoloArgs): PreparedSolo {
   dirs.push(...inputs.map(inputFolder));
   if (userWordsDir) dirs.push(userWordsDir);
   const workspace = runFolderOf(args.projectDir, args.projectRoot) ?? undefined;
+  // Who is on the team, for whoever follows the run; the worker names the seat it works as.
+  if (workspace) writeTeam(workspace, seatRoster(seats));
   // The packages and Python of the carded squads, reached through variables on
   // the worker's run (squad-env.ts squadRunEnv).
   const env = squadRunEnv(Object.keys(squadCards));
@@ -719,6 +781,8 @@ export function runBusinessSolo(args: BusinessSoloArgs): BusinessSoloResult {
     projectId: args.projectId,
     ...(args.ledgerRunId ? { ledger: { runId: args.ledgerRunId, watchDir: args.outputsRoot } } : {}),
   });
+  // The last seat it worked as is done: it does not look busy while the engine verifies and delivers.
+  endSeat(prep.launch.workspace);
 
   const finalRuntime = res.finalRuntime ?? args.runtime;
   const played = creditSoloRun({ emit, projectId: args.projectId, projectDir: args.projectDir, slug: args.slug, runtime: finalRuntime, seats: prep.seats, voices: prep.voices });

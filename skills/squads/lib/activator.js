@@ -413,6 +413,85 @@ function fetchAndExecute(cmd) {
   return { url: url[0], shell: run[1] || run[2], form: 'two_stage' };
 }
 
+// ─────────────────────────────────────────────────────────────────────
+// What a `system[].install` entry may hold, and what it really is.
+//
+// Squad authors write the platform as they say it (`windows`, `macos`) and,
+// when a tool has no installer, write what a person would do (`open <url>`,
+// `true`, an `echo`, a sentence). Executed, every one of those "succeeds",
+// the check fails again and the activation reports a failure for a tool that
+// was never installable from a shell (field report, 2026-12-04: nine squads).
+// Those lines are instructions: they are shown, never run.
+// ─────────────────────────────────────────────────────────────────────
+
+const { forPlatform: forPlatformOn, manualInstruction } = require(path.join(__dirname, '..', '..', '_shared', 'lib', 'install-line.js'));
+const forPlatform = (map, platform = PLATFORM) => forPlatformOn(map, platform);
+
+// Shell builtins and keywords (sh and cmd.exe): never looked up on PATH.
+const SHELL_WORDS = new Set([
+  'cd', 'export', 'set', 'unset', 'test', '[', '[[', 'eval', 'exec', 'source', '.', 'command', 'builtin', 'type', 'hash',
+  'if', 'for', 'while', 'until', 'case', 'env', '{', '(', '!', 'echo', 'printf', 'read', 'exit', 'return', 'true', 'false', ':',
+  'trap', 'ulimit', 'umask', 'shift', 'wait', 'local', 'alias', 'pushd', 'popd', 'mkdir', 'call', 'copy', 'del', 'move', 'ren', 'rd', 'md', 'mklink', 'setlocal', 'endlocal',
+]);
+
+/** True when a program is on PATH (with PATHEXT on Windows), without spawning a shell. */
+function onPath(bin) {
+  if (!bin) return false;
+  if (bin.includes('/') || bin.includes('\\')) return fs.existsSync(expandPath(bin));
+  const exts = PLATFORM === 'win32' ? ['', ...(process.env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';').map(e => e.toLowerCase())] : [''];
+  const dirs = (process.env.PATH || process.env.Path || '').split(path.delimiter).filter(Boolean);
+  return dirs.some(d => exts.some(e => { try { return fs.statSync(path.join(d, bin + e)).isFile(); } catch { return false; } }));
+}
+
+/** The program an install line starts with, past `VAR=value` assignments; null for shell syntax. */
+function leadingProgram(cmd) {
+  const tokens = String(cmd).trim().split(/\s+/);
+  while (tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0])) tokens.shift();
+  const first = (tokens[0] || '').replace(/^["']|["']$/g, '');
+  if (!first || SHELL_WORDS.has(first) || /^[{(!]/.test(first)) return null;
+  return first;
+}
+
+/** What to show when a tool is missing and nothing here can install it. */
+function missingTool(dep, instruction) {
+  const manual = forPlatform(dep.manual);
+  const how = [instruction, manual].filter(Boolean).join(' — ');
+  return {
+    name: dep.name, status: 'missing_system_tool', kind: 'system', platform: PLATFORM,
+    note: how
+      ? `'${dep.name}' is not installed and has no installer here. Install it yourself: ${how}. Then re-activate.`
+      : `'${dep.name}' is not installed and has no installer for ${PLATFORM}. Install it yourself and re-activate.`,
+  };
+}
+
+// An installer that puts its program in ~/.local/bin, or on Windows adds a
+// folder to the user PATH in the registry, leaves it off the PATH of the
+// process that ran it: the check right after fails although the install
+// worked (field test, 2026-12-05: grok, codex and dotnet). Before that check
+// the activator reads those places again, for itself and every later step.
+function refreshPath() {
+  const key = process.env.PATH === undefined && process.env.Path !== undefined ? 'Path' : 'PATH';
+  const current = (process.env[key] || '').split(path.delimiter).filter(Boolean);
+  const norm = (d) => (PLATFORM === 'win32' ? d.toLowerCase().replace(/\\+$/, '') : d.replace(/\/+$/, ''));
+  const seen = new Set(current.map(norm));
+  const added = [];
+  const add = (d) => {
+    if (!d || seen.has(norm(d)) || !fs.existsSync(d)) return;
+    seen.add(norm(d)); added.push(d);
+  };
+  add(path.join(os.homedir(), '.local', 'bin'));
+  if (PLATFORM === 'win32') {
+    for (const hive of ['HKCU\\Environment', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment']) {
+      const r = spawnSync('reg', ['query', hive, '/v', 'Path'], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
+      const m = /^\s*Path\s+REG_(?:EXPAND_)?SZ\s+(.*)$/mi.exec(r.stdout || '');
+      if (!m) continue;
+      for (const d of m[1].trim().split(';')) add(d.replace(/%([^%]+)%/g, (all, v) => process.env[v] ?? all));
+    }
+  }
+  if (added.length) process.env[key] = [...current, ...added].join(path.delimiter);
+  return added;
+}
+
 function installSystem(dep, dryRun, confirmHeavy) {
   // Bare prereq string (e.g. "ffmpeg >= 6.0", "node >= 20"): we can only verify
   // presence — auto-installing a system tool needs a package-manager mapping we
@@ -430,10 +509,24 @@ function installSystem(dep, dryRun, confirmHeavy) {
   if (checkResult.ok) {
     return { name: dep.name, status: 'already_present', kind: 'system' };
   }
-  const installCmd = (dep.install || {})[PLATFORM];
+  // Optional: reported, never installed. An optional tool is one the squad
+  // runs without, and a run of `nrv activate` must not pull a game engine or
+  // open a download page for it.
+  if (dep.optional === true) {
+    const hint = forPlatform(dep.install) || forPlatform(dep.manual);
+    return { name: dep.name, status: 'optional_missing', kind: 'system', platform: PLATFORM, hint: hint || null };
+  }
+  const installCmd = forPlatform(dep.install);
   if (!installCmd) {
+    // A tool this platform does not need is how an author says "not here";
+    // one with a `manual` instruction for this platform is needed, and named.
+    if (forPlatform(dep.manual)) return missingTool(dep, null);
     return { name: dep.name, status: 'install_unsupported_platform', kind: 'system', platform: PLATFORM };
   }
+  // `true` / `exit 0` say "nothing to do here"; an echo or a page is an instruction.
+  const instruction = manualInstruction(installCmd);
+  if (instruction === '') return { name: dep.name, status: 'install_unsupported_platform', kind: 'system', platform: PLATFORM };
+  if (instruction !== null) return missingTool(dep, instruction);
   if (dryRun) {
     return { name: dep.name, status: 'would_install', kind: 'system', cmd: installCmd };
   }
@@ -455,9 +548,7 @@ function installSystem(dep, dryRun, confirmHeavy) {
   const needsSudo = /(^|\s|&&|\|\||;)\s*sudo\s+/.test(installCmd);
   const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
   const fetchExec = fetchAndExecute(installCmd);
-  if (needsSudo && isRoot) {
-    effectiveCmd = installCmd.replace(/(^|\s|&&|\|\||;)(\s*)sudo\s+/g, '$1$2');
-  }
+  if (needsSudo && isRoot) effectiveCmd = dropSudo(installCmd);
   const reasons = [];
   if (needsSudo && !isRoot) reasons.push('runs as root through sudo');
   if (fetchExec) {
@@ -480,16 +571,23 @@ function installSystem(dep, dryRun, confirmHeavy) {
         + `  Re-run with --confirm-heavy to accept it, or install it yourself and re-activate.`,
     };
   }
+  // A sentence, or a package manager this machine does not have: there is no
+  // program to run, so the line is the instruction. Checked after the consent
+  // gate, which judges the line as written whatever is installed.
+  const program = leadingProgram(effectiveCmd);
+  if (program && !onPath(program)) return missingTool(dep, installCmd);
   const installResult = runCmd(effectiveCmd);
   if (!installResult.ok) {
     // The command travels with the failure: it is the fix a caller can retry.
     return { name: dep.name, status: 'install_failed', kind: 'system', cmd: installCmd, error: installResult.error };
   }
+  const pathAdded = refreshPath();
   const recheck = checkCmd(dep.check);
   return {
     name: dep.name,
     status: recheck.ok ? 'installed' : 'install_completed_but_check_failed',
     kind: 'system',
+    path_added: pathAdded.length ? pathAdded : undefined,
   };
 }
 
@@ -535,19 +633,44 @@ const PY_MIN_MAJOR = 3;
 const PY_MIN_MINOR = 8;   // importlib.metadata; below this no proof is possible
 const PY_PROBE = 'import sys; print("%d.%d %s" % (sys.version_info[0], sys.version_info[1], sys.executable))';
 const HINT_NO_PYTHON = 'Install Python 3.8+ from python.org or your package manager, or install uv (brew install uv · winget install astral-sh.uv · pipx install uv), then run nrv activate again.';
+const HINT_NEWER_PYTHON = 'Install Python 3.12 (python.org, brew install python@3.12, winget install Python.Python.3.12) or uv (brew install uv · winget install astral-sh.uv · pipx install uv), then run nrv activate again: the venv is remade with it.';
 const HINT_VENV = 'The venv could not be created. On Debian/Ubuntu the venv module is a separate package: sudo apt install python3-venv. Installing uv also works — it creates the venv without that package.';
 
-/** Candidate argv prefixes, most trustworthy first. Exported for test. */
+// A NEW venv wants 3.10 or newer. 3.9 reached end of life in October 2025 and
+// current releases of numpy, pandas, scikit-learn and google-genai no longer
+// install on it, while stock macOS still answers `python3` with 3.9 (field
+// test, 2026-12-05: four squads of the genesis-circle and starter packs). A
+// 3.8 or 3.9 is still used when nothing newer can be had, and the failure, if
+// any, names the fix.
+const PY_WANT_MINOR = 10;
+const pyAtLeast = (version, minor) => {
+  const [maj, min] = String(version).split('.').map(Number);
+  return maj > PY_MIN_MAJOR || (maj === PY_MIN_MAJOR && min >= minor);
+};
+
+/**
+ * Candidate argv prefixes. On POSIX the versioned names come first, newest
+ * first: Homebrew, python.org and deadsnakes install `python3.12` next to a
+ * system `python3` that is older. On Windows the `py` launcher already picks
+ * the newest installed. Exported for test.
+ */
 function pythonCandidates(platform = PLATFORM) {
   return platform === 'win32'
     ? [['py', '-3'], ['python'], ['python3']]
-    : [['python3'], ['python']];
+    : [['python3.14'], ['python3.13'], ['python3.12'], ['python3.11'], ['python3.10'], ['python3'], ['python']];
 }
 
-let pythonMemo;   // undefined = not probed yet · null = nothing usable · {exe, version, via}
-function discoverPython() {
-  if (pythonMemo !== undefined) return pythonMemo;
-  pythonMemo = null;
+let pythonsMemo;   // undefined = not probed yet · [] = nothing usable · [{exe, version, via}], newest first
+/**
+ * Every interpreter that answers at 3.8 or newer, newest first. All are kept:
+ * an interpreter can answer the probe and still be refused by uv or fail
+ * `-m venv` (measured on the maintainer's Mac: a Homebrew 3.14 whose
+ * `platform.mac_ver()` came back empty), and then the next one is tried.
+ */
+function discoverPythons() {
+  if (pythonsMemo !== undefined) return pythonsMemo;
+  const found = [];
+  const seen = new Set();
   for (const cand of pythonCandidates()) {
     const r = runArgv([...cand, '-c', PY_PROBE], { timeoutMs: 15000 });
     if (!r.ok) continue;
@@ -555,10 +678,23 @@ function discoverPython() {
     if (!m) continue;
     const major = Number(m[1]), minor = Number(m[2]);
     if (major < PY_MIN_MAJOR || (major === PY_MIN_MAJOR && minor < PY_MIN_MINOR)) continue;
-    pythonMemo = { exe: m[3].trim(), version: `${major}.${minor}`, via: cand.join(' ') };
-    break;
+    const exe = m[3].trim();
+    if (seen.has(exe)) continue;
+    seen.add(exe);
+    found.push({ exe, version: `${major}.${minor}`, minor, via: cand.join(' ') });
   }
-  return pythonMemo;
+  // Stable sort: among equal versions the candidate order stands.
+  pythonsMemo = found.sort((x, y) => y.minor - x.minor);
+  return pythonsMemo;
+}
+
+/** The `major.minor` a venv was made with, from its pyvenv.cfg; null when unreadable. */
+function venvVersion(venvDir) {
+  try {
+    const cfg = fs.readFileSync(path.join(venvDir, 'pyvenv.cfg'), 'utf8');
+    const m = /^\s*version(?:_info)?\s*=\s*(\d+)\.(\d+)/m.exec(cfg);
+    return m ? `${m[1]}.${m[2]}` : null;
+  } catch { return null; }
 }
 
 let uvMemo;
@@ -580,20 +716,40 @@ function venvReady(venvDir) {
  */
 function ensureVenv(venvDir, dryRun) {
   const python = DEPS.venvPython(venvDir);
-  if (venvReady(venvDir)) return { ok: true, venv: venvDir, python, created: false };
-  let argv, via;
-  if (uvAvailable()) {
-    argv = ['uv', 'venv', '--seed', '--no-project', venvDir]; via = 'uv';
-  } else {
-    const py = discoverPython();
-    if (!py) return { ok: false, unavailable: true, error: 'no usable Python 3.8+ answered on PATH, and uv is not installed', hint: HINT_NO_PYTHON };
-    argv = [py.exe, '-m', 'venv', venvDir]; via = py.via;
+  const pythons = discoverPythons();
+  const recent = pythons.filter((p) => pyAtLeast(p.version, PY_WANT_MINOR));
+  if (venvReady(venvDir)) {
+    // A venv made with 3.8 or 3.9 is remade when something newer is at hand:
+    // its packages are reinstalled right after, by the only caller that gets here.
+    const have = venvVersion(venvDir);
+    const better = recent.length > 0 || uvAvailable();
+    if (!have || pyAtLeast(have, PY_WANT_MINOR) || !better || dryRun) return { ok: true, venv: venvDir, python, created: false, version: have };
+    try { fs.rmSync(venvDir, { recursive: true, force: true }); } catch { return { ok: true, venv: venvDir, python, created: false, version: have }; }
   }
-  if (dryRun) return { ok: true, venv: venvDir, python, created: false, would_create: displayCmd(argv), argv };
+  // In order, until one works: uv with each 3.10+ found here; uv asked for
+  // `>=3.10`, which it satisfies from the machine or by downloading a managed
+  // Python into its own cache; uv with whatever it finds (offline, or managed
+  // downloads turned off). Without uv, `-m venv` of each interpreter, newest first.
+  const plans = [];
+  if (uvAvailable()) {
+    const uvVenv = (extra) => ({ argv: ['uv', 'venv', '--seed', '--no-project', ...extra, venvDir], via: 'uv' });
+    for (const p of recent) plans.push(uvVenv(['--python', p.exe]));
+    plans.push(uvVenv(['--python', `>=3.${PY_WANT_MINOR}`]));
+    plans.push(uvVenv([]));
+  } else {
+    for (const p of pythons) plans.push({ argv: [p.exe, '-m', 'venv', venvDir], via: p.via });
+  }
+  if (!plans.length) return { ok: false, unavailable: true, error: 'no usable Python 3.8+ answered on PATH, and uv is not installed', hint: HINT_NO_PYTHON };
+  if (dryRun) return { ok: true, venv: venvDir, python, created: false, would_create: displayCmd(plans[0].argv), argv: plans[0].argv };
   ensureDir(path.dirname(venvDir));
-  const r = runArgv(argv);
-  if (!r.ok) return { ok: false, error: r.error, hint: HINT_VENV };
-  return { ok: true, venv: venvDir, python, created: true, via };
+  let r;
+  for (const plan of plans) {
+    r = runArgv(plan.argv);
+    if (r.ok && venvReady(venvDir)) return { ok: true, venv: venvDir, python, created: true, via: plan.via, version: venvVersion(venvDir) };
+    // What a failed attempt left must not read as a venv to the next one.
+    try { fs.rmSync(venvDir, { recursive: true, force: true }); } catch { /* nothing written */ }
+  }
+  return { ok: false, error: r.error, hint: HINT_VENV };
 }
 
 /**
@@ -613,7 +769,11 @@ function installPythonEnv(venvDir, tokens) {
     : [env.python, '-m', 'pip', 'install', ...tokens];
   const r = runArgv(argv);
   const detail = r.ok ? null : `${r.error}${r.stderr ? `: ${String(r.stderr).trim().split(/\r?\n/).slice(-1)[0].slice(0, 300)}` : ''}`;
-  return { ok: r.ok, python: env.python, manager, error: detail };
+  // Packages that need a newer Python fail on 3.8/3.9 with a resolver error
+  // that does not say so; the version, and the way out, travel with it.
+  const old = !r.ok && env.version && !pyAtLeast(env.version, PY_WANT_MINOR);
+  return { ok: r.ok, python: env.python, manager, error: detail,
+           hint: old ? `This squad's venv runs Python ${env.version}; current packages need 3.10 or newer. ${HINT_NEWER_PYTHON}` : null };
 }
 
 // The squad's Python packages go to its OWN venv, <env>/.venv
@@ -845,9 +1005,19 @@ function installModels(models, dryRun, opts = {}) {
     // to split into two arguments.
     let argv;
     if (m.source === 'huggingface') {
-      argv = ['huggingface-cli', 'download', String(m.repo), ...(m.filename ? [String(m.filename)] : []), '--local-dir', dst];
+      // huggingface_hub 0.34+ ships `hf` and deprecates `huggingface-cli`; same arguments.
+      const cli = onPath('hf') ? 'hf' : 'huggingface-cli';
+      if (!dryRun && !onPath(cli)) {
+        results.push({ name: m.name, status: 'download_failed', kind: 'model', install_to: dst,
+          error: 'downloading from Hugging Face needs the `hf` command, and it is not installed',
+          hint: 'pip install -U huggingface_hub (or uv tool install huggingface_hub), then run nrv activate again' });
+        continue;
+      }
+      argv = [cli, 'download', String(m.repo), ...(m.filename ? [String(m.filename)] : []), '--local-dir', dst];
     } else if (m.source === 'url') {
-      argv = ['curl', '-L', '-o', fileTarget, String(m.url)];
+      // -f: an HTTP error fails the download instead of saving the error page
+      // as the model, which the presence check would then take as installed.
+      argv = ['curl', '-fL', '--retry', '2', '-o', fileTarget, String(m.url)];
     } else {
       results.push({ name: m.name, status: 'unknown_source', kind: 'model', source: m.source });
       continue;
@@ -858,6 +1028,7 @@ function installModels(models, dryRun, opts = {}) {
     }
     ensureDir(dst);
     const r = runArgv(argv, { timeoutMs: 7200000 });
+    if (!r.ok && m.source === 'url' && m.filename) { try { fs.rmSync(fileTarget, { force: true }); } catch { /* nothing written */ } }
     results.push({ name: m.name, status: r.ok ? 'downloaded' : 'download_failed', kind: 'model', install_to: dst, outside_nirvana: outsideNirvana(dst) || undefined, error: r.ok ? null : r.error });
   }
   return { status: 'done', kind: 'models', items: results };
@@ -903,14 +1074,27 @@ function reportMcps(mcps) {
   return { status: "done", kind: "mcps", items };
 }
 
-function runPostInstall(commands, dryRun) {
+// A hook runs where the squad is and with the squad's own environment: `.` is
+// the squad folder, and `python3` or a declared CLI resolve to the squad's
+// venv and node_modules before the machine's. Until 0.19.11 a hook ran in the
+// caller's folder with the caller's PATH (field report, 2026-12-04).
+// An item is a shell line, or a map with `command` (`cmd`, `run`) and an
+// optional `optional: true`, whose failure is reported and not warned.
+function runPostInstall(commands, dryRun, { cwd, env } = {}) {
   if (!Array.isArray(commands) || commands.length === 0) return { status: 'no_post_install' };
   const results = [];
-  for (const cmd of commands) {
+  for (const item of commands) {
+    const cmd = typeof item === 'string' ? item
+      : (item && typeof item === 'object' ? (item.command || item.cmd || item.run || null) : null);
+    const optional = !!(item && typeof item === 'object' && item.optional === true);
+    if (typeof cmd !== 'string' || !cmd.trim()) {
+      results.push({ cmd: JSON.stringify(item), status: 'failed', error: 'a post_install item is a shell line, or a map with a `command`' });
+      continue;
+    }
     if (dryRun) { results.push({ cmd, status: 'would_run' }); continue; }
     // POSIX-authored by every pack that has one: through Git Bash on Windows.
-    const r = runCmd(cmd, { timeoutMs: 120000, posix: true });
-    results.push({ cmd, status: r.ok ? 'ok' : 'failed', error: r.ok ? null : r.error });
+    const r = runCmd(cmd, { timeoutMs: 120000, posix: true, cwd, env });
+    results.push({ cmd, status: r.ok ? 'ok' : (optional ? 'optional_unavailable' : 'failed'), error: r.ok ? null : r.error });
   }
   return { status: 'done', kind: 'post_install', items: results };
 }
@@ -1123,7 +1307,11 @@ function activate(slug, opts = {}) {
 
   // Post-install hooks
   if (deps.post_install) {
-    log.steps.post_install = runPostInstall(deps.post_install, dryRun);
+    let hookEnv;
+    try { hookEnv = squadEnv().squadRunEnv([slug]); } catch { hookEnv = {}; }
+    // Hooks run in the squad folder; nothing is installed there.
+    const hookDir = squadDir;
+    log.steps.post_install = runPostInstall(deps.post_install, dryRun, { cwd: hookDir, env: hookEnv });
   }
 
   // Roll-up
@@ -1193,7 +1381,20 @@ function deactivate(slug) {
 // decision, and the spawn it guards cannot be exercised from a POSIX runner.
 // declaredDeps, normalizeDepSpec, depToToken, subAppManifests and
 // installPythonEnv are what squad-env.ts builds a squad's environment from.
-module.exports = { activate, status, deactivate, declaredDeps, normalizeDepSpec, depToToken, subAppManifests, installPythonEnv, _windowsShellPlan: windowsShellPlan, _fetchAndExecute: fetchAndExecute, _posixShell: posixShell, _pythonCandidates: pythonCandidates };
+// Running as root, `sudo` is dropped together with its own options: removing
+// only the word left `| sudo -E bash -` (the NodeSource shape) as `| -E bash -`,
+// which the shell runs as a program named -E (Docker field test, 2026-12-07).
+// An option that takes a value (-u user, -g group…) changes who runs the
+// command, so that sudo is kept as written.
+const SUDO_FLAGS_NO_VALUE = /^(?:-[AbEHiKklnPSsVv]+|--(?:preserve-env(?:=\S+)?|login|shell|non-interactive|set-home|stdin|background|askpass))$/;
+function dropSudo(cmd) {
+  return cmd.replace(/(^|\s|&&|\|\||;)(\s*)sudo((?:\s+-{1,2}\S+)*)\s+/g, (whole, lead, ws, flags) => {
+    const opts = flags.trim() ? flags.trim().split(/\s+/) : [];
+    return opts.every((o) => SUDO_FLAGS_NO_VALUE.test(o)) ? lead + ws : whole;
+  });
+}
+
+module.exports = { _forPlatform: forPlatform, _manualInstruction: manualInstruction, _leadingProgram: leadingProgram, activate, status, deactivate, declaredDeps, normalizeDepSpec, depToToken, subAppManifests, installPythonEnv, _windowsShellPlan: windowsShellPlan, _fetchAndExecute: fetchAndExecute, _posixShell: posixShell, _pythonCandidates: pythonCandidates, _venvVersion: venvVersion, _refreshPath: refreshPath, _dropSudo: dropSudo };
 
 // CLI — exit codes follow the contract documented in scripts/activate-squad.sh:
 //   0 = ok / activated

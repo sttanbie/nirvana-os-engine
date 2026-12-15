@@ -304,6 +304,13 @@ export const SETTINGS = {
     "Headless children run with full access: every runtime skips its own CLI approvals (claude --dangerously-skip-permissions); false = restricted path.",
     { default: true, env: "NIRVANA_HEADLESS_SKIP_PERMISSIONS", fromEnv: offWordDisables }),
 
+  // What waits for the person: the work a bot starts and each use of a
+  // connector it may use only when asked (bot-approval.ts). Apps that put
+  // their own tools' questions to the person read it too: skip is one switch
+  // for everything on the machine that would stop to ask.
+  "approvals.mode": enumSetting("approvals.mode",
+    "Whether work waits for the person's approval: ask (default) = a bot's dispatch and revise, and each use of a connector it may use only when asked, wait for the person's answer; skip = they start at once, recorded in the call's events, and apps reading this setting stop asking too. A connector the bot was not given stays refused.",
+    ["ask", "skip"], { default: "ask", env: "NIRVANA_APPROVALS" }),
   "briefing.template": stringSetting("briefing.template",
     "The brief template the orchestrator writes with (nrv brief templates lists them); empty = slim, or the template briefing.altitude maps to when that is set. Names: slim, standard, detailed, karpathy, or one of your own in <project>/.nirvana/brief-templates/ or ~/.nirvana/brief-templates/. Wins over briefing.altitude.",
     { default: "", env: "NIRVANA_BRIEF_TEMPLATE", type: z.string().regex(/^(|[A-Za-z0-9][A-Za-z0-9._-]*)$/), expects: "template name (slim, standard, detailed, karpathy, or your own)" }),
@@ -376,6 +383,16 @@ export const SETTINGS = {
     "Token budget for the routing digest (chars/4); above it the digest degrades in tiers. 0 = no ceiling (default).",
     { default: 0, type: nonNegativeInt, expects: "integer >= 0 (tokens); 0 = no ceiling" }),
 
+  "skills.select": enumSetting("skills.select",
+    "Which Agent Skills a dispatch brings besides the ones the request names: declared = only those its business or squad lists; fill = those, plus up to two from the catalog for the parts of the work none of them covers; top:N = the N best for the work, listed or not; off = none (a skill the request names still comes).",
+    ["declared", "fill", "top:1", "top:2", "top:3", "top:4", "top:5", "off"], { default: "fill", env: "NIRVANA_SKILLS_SELECT" }),
+  "skills.source": enumSetting("skills.source",
+    "Where a skill the engine picks on its own may come from: declared = nowhere, only the listed ones; catalog = your skill catalog; registry = the catalog, and skills.sh when nothing there fits (a few keywords are sent to skills.sh). A skill the request names is looked up on skills.sh whenever the catalog does not have it.",
+    ["declared", "catalog", "registry"], { default: "catalog", env: "NIRVANA_SKILLS_SOURCE" }),
+  "skills.trust": enumSetting("skills.trust",
+    "The triage a skill the engine picks on its own must have: ok = no finding; review = findings to look at are accepted. A quarantined skill is never used unless released in the catalog; a skill the request names or a squad lists may have findings to look at.",
+    ["ok", "review"], { default: "ok", env: "NIRVANA_SKILLS_TRUST" }),
+
   "host.orca": enumSetting("host.orca",
     "Orca host: auto = only inside an Orca terminal; on = whenever the app responds; off = never call Orca.",
     ["auto", "on", "off"], { default: "auto", env: "NIRVANA_ORCA_HOST" }),
@@ -405,6 +422,9 @@ export const SETTINGS = {
   "orchestrator.decisions": enumSetting("orchestrator.decisions",
     "Who settles an open point of a request: ask (default) = the orchestrator may ask the user what a professional default does not settle; auto = it asks nothing, decides every open point itself and reports each decision with its reason. Meant to be set per project.",
     ["ask", "auto"], { default: "ask", env: "NIRVANA_ORCHESTRATOR_DECISIONS" }),
+  "orchestrator.question_timeout_min": numberSetting("orchestrator.question_timeout_min",
+    "Minutes a worker waits for the person's answer to a question it asks mid-run (`nrv ask`, only in a run started with --ask-person while orchestrator.decisions is ask). Past it, the professional default the worker named stands and the run goes on; an approval (a gate, an action outside the machine, a paid spend) is refused instead.",
+    { default: 15, type: z.number().min(1).max(60), env: "NIRVANA_QUESTION_TIMEOUT_MIN", expects: "number from 1 to 60 (minutes)" }),
 
   "budget.default_max_cost_usd": numberSetting("budget.default_max_cost_usd",
     "Cost ceiling per run in USD; 0 = unlimited.", { default: 0, type: nonNegative, expects: "number >= 0 (USD)" }),
@@ -489,7 +509,7 @@ export const SETTINGS = {
   // gets the honest one. Defaults ship the gate in report-only so an existing
   // machine keeps installing what it already has.
   "verify.mode": enumSetting("verify.mode",
-    "How the admission gate hooks treat a finding: report = only reports; warn = warns prominently; block = refuses a non-baselined error.",
+    "How the admission gate hooks treat a finding: report = creation reports it, install and activation keep it quiet unless they refuse; warn = every gate shows it; block = refuses a non-baselined error.",
     ["report", "warn", "block"], { default: "report", env: "NIRVANA_VERIFY_MODE" }),
   "verify.enforce_on_install": booleanSetting("verify.enforce_on_install",
     "Install refuses an entity with a non-baselined error (escape: --skip-validate).",

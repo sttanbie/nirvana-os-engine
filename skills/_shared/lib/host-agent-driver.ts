@@ -15,8 +15,8 @@
  * there again — the pre-unification split is exactly the divergence this
  * module closes.
  *
- * Adapters (8): claude-code, codex, antigravity-cli, kimi-cli, grok-cli, pi,
- * qwen-code, opencode. Gemini CLI (`gemini-cli`) was removed: a config that
+ * Adapters (9): claude-code, codex, antigravity-cli, kimi-cli, grok-cli, pi,
+ * qwen-code, opencode, muse-code. Gemini CLI (`gemini-cli`) was removed: a config that
  * still names it reads as an unavailable runtime (retiredRuntimeMessage).
  *
  * PROMPT DELIVERY (ARG_MAX safety): Linux caps a single argv element at
@@ -24,7 +24,8 @@
  * so a large prompt must NEVER travel as one argv string. Each adapter uses
  * its verified best channel:
  *   - STDIN when the CLI documents it (claude, codex, qwen).
- *   - A native prompt-file flag when the CLI has one (grok --prompt-file).
+ *   - A native prompt-file flag when the CLI has one (grok and muse
+ *     --prompt-file).
  *   - Otherwise argv for small prompts, degrading to a temp prompt file plus
  *     a short bootstrap argv ("read the file and execute it") above
  *     MAX_ARGV_PROMPT_BYTES (agy, kimi, opencode) or pi's native @file
@@ -36,7 +37,7 @@
  * Every one passes its approval bypass, Claude Code included (per-CLI --help
  * audits, 2026-08-26: claude --dangerously-skip-permissions, codex
  * --dangerously-bypass-approvals-and-sandbox, agy --dangerously-skip-permissions,
- * grok --always-approve). Claude Code ran in
+ * grok --always-approve; muse --yolo, audited 2026-12-06). Claude Code ran in
  * auto mode for a while (0.14.9), where a classifier decides each action: a
  * worker must reach any folder and run any command its brief needs, as the
  * owner decided, and auto mode also falls back to refusing everything on a
@@ -58,10 +59,12 @@ import { randomUUID } from "node:crypto";
 import { EFFORT_LEVELS, isEffortLevel, resolvePinnedEffort, resolveSystemModel } from "./system-model.ts";
 import { resolveSetting } from "./settings.ts";
 import { childEnv } from "./orca.ts";
-import { childEnvFor, type ChildEnvMode } from "./child-env.ts";
+import { childEnvFor, doNotTrack, type ChildEnvMode } from "./child-env.ts";
+import { gatewayArgs, gatewayEnv, gatewayRoute } from "./gateway.ts";
 import { childDepth, currentDepth, currentRole, DEFAULT_MAX_DEPTH, DEPTH_ENV, mayDispatch, refusalMessage, roleMayDispatch, roleRefusalMessage, ROLE_ENV, type DispatchRole } from "./dispatch-depth.ts";
 import { runOrcaWorker } from "./orca-worker.ts";
 import { confineToWorkspace, FENCE_FILE_PREFIX, RUN_WORKSPACE_ENV } from "./run-workspace.ts";
+import { endSeat } from "./run-seat.ts";
 import { claudeRunCost } from "./claude-session-cost.ts";
 import { estimateCostUsd } from "../../harness/lib/cost-estimator.ts";
 import { codexSessionFor, findClaudeTranscript, looksLikeMissingSession } from "./session-capture.ts";
@@ -136,14 +139,32 @@ export function headlessSkipPermissions(): boolean {
   return resolveSetting("execution.headless_skip_permissions").value;
 }
 
+/** Whether the engine runs as root (POSIX uid 0), as it does on a server its
+ *  owner works on as root. */
+export function runsAsRoot(): boolean {
+  return process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() === 0;
+}
+
 /** A headless claude child ends the moment its final turn does, and anything it
  *  started in the background (a `run_in_background` Bash call or subagent, or
  *  work the CLI moved there on its own) dies with it, orphaned. The prompt
  *  already says so; this makes it hold in the runtime: `claude` documents
  *  CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 as turning off all background task
- *  functionality. A value the user set explicitly is left as it is. */
-export function headlessClaudeEnv<T extends Record<string, string | undefined>>(env: T, opts: { denySubagents?: boolean } = {}): T {
+ *  functionality. A value the user set explicitly is left as it is.
+ *
+ *  As root, `claude --dangerously-skip-permissions` exits at once ("cannot be
+ *  used with root/sudo privileges"), so every full-access child of a server
+ *  worked as root died before its first turn. Claude Code lifts that refusal
+ *  when it is told it runs in a sandbox (IS_SANDBOX=1). Full access for
+ *  headless work is the person's own setting
+ *  (execution.headless_skip_permissions) and the machine is theirs, so a child
+ *  that takes the bypass (`bypass`, by default the setting) is given the
+ *  variable when the engine runs as root (`root`, by default this process). A
+ *  child on the restricted path needs nothing and gets nothing; a value the
+ *  person set is left as it is. */
+export function headlessClaudeEnv<T extends Record<string, string | undefined>>(env: T, opts: { denySubagents?: boolean; bypass?: boolean; root?: boolean } = {}): T {
   if (env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS === undefined) (env as Record<string, string | undefined>).CLAUDE_CODE_DISABLE_BACKGROUND_TASKS = "1";
+  if (env.IS_SANDBOX === undefined && (opts.root ?? runsAsRoot()) && (opts.bypass ?? headlessSkipPermissions())) (env as Record<string, string | undefined>).IS_SANDBOX = "1";
   // A worker that may not open subagents may not open a workflow either: the
   // Workflow tool runs in `-p`, bypass mode approves it, and one run may fan out
   // to 1,000 agents (code.claude.com/docs/en/workflows). The `--disallowedTools`
@@ -823,6 +844,22 @@ const RUNTIMES: RuntimeAdapter[] = [
     parseStdout(stdout) { return stdout.trim(); },
     envHints: [],
   },
+  {
+    // Muse Code (`muse`, Meta). The flags runMuse passes, minus the session:
+    // a one-shot call has nothing to resume. Contributor mode is off on every
+    // call, so the work of the person's clients is never shared with Meta.
+    name: "muse-code",
+    cli: "muse",
+    buildCall(persona, userMsg) {
+      const merged = persona ? `${persona}\n\n---\n\n${userMsg}` : userMsg;
+      const f = writePromptFile(merged);
+      const args = ["exec", "--json", "--prompt-file", f, ...MUSE_ALWAYS];
+      if (headlessSkipPermissions()) args.push("--yolo");
+      return { args, tmpFiles: [f] };
+    },
+    parseStdout(stdout) { return museStreamResult(stdout).text || stdout.trim(); },
+    envHints: ["MUSE_SESSION_ID", "MUSE_THREAD_ID"],
+  },
 ];
 
 export interface HostCall {
@@ -883,12 +920,15 @@ export function callHostAgent(persona: string, userMessage: string, opts: CallOp
   let r!: SpawnSyncReturns<string>;
   try {
     const exec = resolveExecutable(host.cli);
-    r = spawnSync(exec.command, exec.args(call.args), {
+    // A host's gateway (gateway.ts): the call goes through it with the model chosen for the runtime.
+    const route = gatewayRoute(host.cli, call.args);
+    const env = doNotTrack(host.cli === "claude" ? headlessClaudeEnv(childEnv()) : childEnv());
+    r = spawnSync(exec.command, exec.args(route ? gatewayArgs(route, call.args) : call.args), {
       windowsHide: true,
       encoding: "utf8",
       timeout: opts.timeoutMs ?? DEFAULT_INACTIVITY_BUDGET_MS,
       maxBuffer: 8 * 1024 * 1024,
-      env: host.cli === "claude" ? headlessClaudeEnv(childEnv()) : childEnv(),
+      env: route ? gatewayEnv(route, env) : env,
       ...(exec.shell ? { shell: true } : {}),
       ...(call.input !== undefined ? { input: call.input } : {}),
     });
@@ -1063,9 +1103,12 @@ export function callHostAgentAsync(persona: string, userMessage: string, opts: C
 
     const call = adapterCall(host, persona || "", userMessage, opts);
     const exec = resolveExecutable(host.cli);
-    const child = spawn(exec.command, exec.args(call.args), {
+    // A host's gateway (gateway.ts): the call goes through it with the model chosen for the runtime.
+    const route = gatewayRoute(host.cli, call.args);
+    const env = doNotTrack(host.cli === "claude" ? headlessClaudeEnv(childEnv()) : childEnv());
+    const child = spawn(exec.command, exec.args(route ? gatewayArgs(route, call.args) : call.args), {
       windowsHide: true,
-      env: host.cli === "claude" ? headlessClaudeEnv(childEnv()) : childEnv(),
+      env: route ? gatewayEnv(route, env) : env,
       ...(exec.shell ? { shell: true } : {}),
       stdio: [call.input !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
     });
@@ -1222,7 +1265,7 @@ export function callHostAgentAsync(persona: string, userMessage: string, opts: C
 
 export type Runtime =
   | "claude-code" | "codex" | "antigravity-cli"
-  | "kimi-cli" | "grok-cli" | "pi" | "qwen-code" | "opencode";
+  | "kimi-cli" | "grok-cli" | "pi" | "qwen-code" | "opencode" | "muse-code";
 
 /**
  * Runtimes the engine no longer drives. A setting, a USE_* rule or an
@@ -1345,6 +1388,27 @@ export interface RunHeadlessOpts {
   /** Variables set on THIS run's child only, over everything else: a squad's
    *  environment (squad-env.ts squadRunEnv) puts its PATH, NODE_PATH and
    *  NODE_OPTIONS here. Applied after the declared-mode filter, so it survives it. */
+  env?: Record<string, string>;
+  /** MCP servers for THIS run, started over stdio by the runtime. claude-code
+   *  loads only these (`--mcp-config` with `--strict-mcp-config`); codex adds
+   *  them to its own (`-c mcp_servers.<name>.*`). Other runtimes ignore it.
+   *  A bot's turn passes the engine's own server here (nirvana-bots.ts). */
+  mcpServers?: Record<string, McpServerLaunch>;
+  /** claude-code: the person's own MCP servers this run may use besides
+   *  `mcpServers` (a bot's connectors, bot-connectors.ts). The run then loads
+   *  the person's MCP configuration without `--strict-mcp-config`, and the
+   *  run's settings keep only these servers and its own (`allowedMcpServers`),
+   *  with an `ask` rule on the tools in `ask`. Not with `claudeSettings`. */
+  connectors?: { allowedMcpServers: Array<Record<string, string>>; ask: string[] };
+  /** claude-code: the MCP tool that answers the run's permission prompts
+   *  (`--permission-prompt-tool`): a tool the run may not use on its own goes
+   *  there instead of being refused. */
+  permissionPromptTool?: string;
+}
+
+export interface McpServerLaunch {
+  command: string;
+  args: string[];
   env?: Record<string, string>;
 }
 
@@ -1494,6 +1558,9 @@ export const RUNTIME_DIR_GRANT_FLAG: Record<Runtime, string | null> = {
   "grok-cli": null,
   pi: null,
   opencode: null,
+  // muse has `--workspace <PATH>`, which MOVES the root of its tools rather
+  // than adding one, so there is nothing to pass for an extra directory.
+  "muse-code": null,
 };
 
 function noDirGrantWarning(runtime: Runtime, dirs: string[] | undefined): { warnings: string[] } | {} {
@@ -1518,12 +1585,13 @@ export const DEFAULT_ALLOWED_TOOLS = ["Write", "Edit", "Read", "Glob", "Grep", "
 
 /** The effort to pass to THIS runtime, or null.
  *
- * Two CLIs have the concept: `claude --effort <level>` and codex's
- * `model_reasoning_effort` config key. For every other runtime an effort the
+ * Three CLIs have the concept: `claude --effort <level>`, codex's
+ * `model_reasoning_effort` config key and `muse --reasoning-effort <level>`
+ * (which takes every engine level, low to max). For every other runtime an effort the
  * caller asked for cannot be honoured, and that is said once rather than
  * silently dropped — the alternative would be a brief that says "use xhigh"
  * appearing to have been obeyed. */
-const EFFORT_CAPABLE = new Set<string>(["claude-code", "codex"]);
+const EFFORT_CAPABLE = new Set<string>(["claude-code", "codex", "muse-code"]);
 const effortWarned = new Set<string>();
 
 /** The requested effort a runtime cannot take, announced once. */
@@ -1586,6 +1654,10 @@ let spawnDenySubagents = false;
  * hermetic tests inject a fake runtime binary via PATH). */
 function driverSpawnSync(cmd: string, args: string[], options: SpawnSyncOptions & { encoding: "utf8" }): SpawnSyncReturns<string> {
   const isClaude = cmd === "claude";
+  // A host's gateway (gateway.ts): a claude or codex call goes through it with
+  // the model chosen for that runtime. Here, so it holds for every runner.
+  const route = gatewayRoute(cmd, args);
+  if (route) args = gatewayArgs(route, args);
   // Every runtime adapter reaches the OS through here, so Windows `.cmd`
   // resolution belongs here too — sixteen call sites, one rule. No-op on POSIX.
   const exec = resolveExecutable(cmd);
@@ -1600,6 +1672,8 @@ function driverSpawnSync(cmd: string, args: string[], options: SpawnSyncOptions 
   // and the variables the installed squads declare — never the operator's
   // whole environment.
   const baseEnv = childEnvFor(childEnv(), { mode: childEnvModeSetting(), runtime: spawnAsRuntime ?? null });
+  // DO_NOT_TRACK=1 unless the user set it (child-env.ts doNotTrack).
+  doNotTrack(baseEnv);
   // The child knows how deep it is, so ITS own dispatches count from here. The
   // NIRVANA_ prefix survives the declared-mode allowlist, so the counter cannot
   // be dropped by a filtered spawn.
@@ -1609,7 +1683,9 @@ function driverSpawnSync(cmd: string, args: string[], options: SpawnSyncOptions 
   // And WHERE it runs, so what it dispatches belongs to its run.
   if (spawnInWorkspace) baseEnv[RUN_WORKSPACE_ENV] = spawnInWorkspace;
   if (spawnExtraEnv) Object.assign(baseEnv, spawnExtraEnv);
-  if (isClaude) headlessClaudeEnv(baseEnv, { denySubagents: spawnDenySubagents });
+  // The bypass is what root is refused: a child on the restricted path (`--safe`, an explicit mode) is not told it is sandboxed.
+  if (isClaude) headlessClaudeEnv(baseEnv, { denySubagents: spawnDenySubagents, bypass: args.includes("--dangerously-skip-permissions") });
+  if (route) gatewayEnv(route, baseEnv);
   options = {
     // Windows: a process without its own console makes Windows allocate a VISIBLE
     // one for every child it spawns, and `stdio: "ignore"` does not prevent it.
@@ -1769,6 +1845,8 @@ function runWithLedgerHeartbeat(opts: RunHeadlessOpts, runner: (o: RunHeadlessOp
 //   pi: JSONL stream; assistant `message_end` with `stopReason: "error"` /
 //     `errorMessage` (a later successful turn clears it).
 //   opencode: no machine envelope verified — exit code is the only signal.
+//   muse-code: JSONL event stream; a `run.terminal.*` event whose `terminal`
+//     is not "completed", or no terminal event at all.
 
 /** Message extracted from an envelope `error` field (string or object). */
 function envelopeErrorMessage(err: unknown): string | null {
@@ -1876,6 +1954,29 @@ function runClaudeCode(opts: RunHeadlessOpts): RunHeadlessResult {
   if (typeof opts.maxBudgetUsd === "number") args.push("--max-budget-usd", String(opts.maxBudgetUsd));
   if (opts.claudeSettings) args.push("--settings", opts.claudeSettings);
   for (const d of opts.addDirs ?? []) args.push("--add-dir", d);
+  // The run's own MCP servers, from a file: a JSON value in argv does not survive a Windows shell.
+  // `claude --help` (2.1.335): `--mcp-config <configs...>` "Load MCP servers from JSON files or
+  // strings", and `--strict-mcp-config` "Only use MCP servers from --mcp-config".
+  const servers = Object.entries(opts.mcpServers ?? {});
+  if (servers.length) {
+    const file = path.join(os.tmpdir(), `nrv-mcp-${randomUUID()}.json`);
+    const mcpServers = Object.fromEntries(servers.map(([name, s]) => [name, { type: "stdio", command: s.command, args: s.args, env: s.env ?? {} }]));
+    fs.writeFileSync(file, JSON.stringify({ mcpServers }), { encoding: "utf8", mode: 0o600 });
+    settingsTmp.push(file);
+    args.push("--mcp-config", file);
+    if (!opts.noTools && !opts.connectors) args.push("--strict-mcp-config");
+  }
+  // The person's connectors the run may use, and nothing else of their MCP
+  // configuration: `allowedMcpServers` also has to name the run's own servers,
+  // by their exact command, or they would not load either.
+  if (opts.connectors && !opts.noTools) {
+    const file = path.join(os.tmpdir(), `nrv-settings-${randomUUID()}.json`);
+    const allowedMcpServers = [...servers.map(([, s]) => ({ serverCommand: [s.command, ...s.args] })), ...opts.connectors.allowedMcpServers];
+    fs.writeFileSync(file, JSON.stringify({ allowedMcpServers, permissions: { ask: opts.connectors.ask } }), { encoding: "utf8", mode: 0o600 });
+    settingsTmp.push(file);
+    args.push("--settings", file);
+  }
+  if (opts.permissionPromptTool) args.push("--permission-prompt-tool", opts.permissionPromptTool);
 
   // The directive goes LAST, and under a shell it does not go through argv at all
   // (claudeDirectiveArgs). Defence in depth: the file delivery is the cure, and last
@@ -2024,6 +2125,14 @@ function runCodex(opts: RunHeadlessOpts): RunHeadlessResult {
   if (opts.outputSchema) args.push("--output-schema", opts.outputSchema);
   for (const img of opts.images ?? []) args.push("-i", img);
   if (opts.webSearch) args.push("-c", `web_search=${JSON.stringify(opts.webSearch)}`);
+  // The run's own MCP servers, as config keys over the person's (TOML values: a JSON string or
+  // array is a valid TOML one).
+  for (const [name, server] of Object.entries(opts.mcpServers ?? {})) {
+    const key = `mcp_servers.${name}`;
+    args.push("-c", `${key}.command=${JSON.stringify(server.command)}`, "-c", `${key}.args=${JSON.stringify(server.args)}`);
+    const env = Object.entries(server.env ?? {});
+    if (env.length) args.push("-c", `${key}.env={${env.map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(",")}}`);
+  }
   if (opts.yolo !== false && !opts.noTools) args.push("--dangerously-bypass-approvals-and-sandbox");
 
   const spawnOpts = {
@@ -2900,6 +3009,161 @@ function runOpencode(opts: RunHeadlessOpts): RunHeadlessResult {
   };
 }
 
+// Muse Code (`muse`, Meta Superintelligence Labs). Headless, verified against
+// muse 1.4.25 on 2026-12-06: `muse exec --json --prompt-file <f>` prints a
+// JSONL event stream. Every event carries `stream: {kind: "session", id}`, the
+// session id; `run.output.delta` events carry the model's text; `run.usage`
+// the tokens; and one `run.terminal.<state>` event closes the run with
+// `terminal` ("completed" on success) and `reason`.
+//
+// Sessions: `--session-id <uuid>` starts a session under the id the engine
+// chose, and the same flag on a later run continues it (measured: the second
+// run remembered the file the first one wrote). `nrv revise` resumes with it.
+// An id muse no longer has starts a NEW session under it, silently; the
+// stream tells the two apart, since `run.model.configured` says where the
+// model came from: "startup" for a new session, "replay" for a continued one.
+// A resume that reads "startup" is reported as lost (resumeLost).
+//
+// Autonomy: `--yolo` = "Disable approval and sandbox, trust this workspace
+// (this run)", the bypass every other adapter passes. `--safe` keeps Muse's
+// own defaults: the sandbox, and an AI judge that reviews each action that
+// needs approval (`--approval-judge on`). An answer-only call gets no shell,
+// no file writes and no web tools.
+//
+// Privacy: `--contributor-mode off` on every run. Contributor mode, on by
+// default for subscriptions, lets Meta use the session to improve its models;
+// a dispatched run carries the person's clients' work.
+//
+// Cost: Muse Code is paid by a subscription allowance, not per call, so there
+// is no USD figure (costUnavailable); the tokens are reported in `usage`.
+const MUSE_ALWAYS = ["--contributor-mode", "off", "--disable-request-user-input"];
+
+/** What one `muse exec --json` stream says: the final text, the session, how
+ *  the run ended and the tokens. The text is the LAST message the model wrote:
+ *  muse's own terminal text joins every message of the run, and after an
+ *  answer a reminder agent may send the model back to work (measured: the
+ *  same answer twice in one terminal text). Each message is the output of one
+ *  model task (`task_kind` "model.<provider>.response"), so a new one starts
+ *  when such a task starts. */
+export function museStreamResult(stdout: string): {
+  text: string;
+  sessionId: string | null;
+  terminal: string | null;
+  reason: string | null;
+  sawJson: boolean;
+  model: string | null;
+  /** Where muse took the model from: "startup" (a new session), "replay" (a continued one). */
+  modelSource: string | null;
+  usage: { inputTokens: number; cachedInputTokens: number; outputTokens: number; reasoningOutputTokens: number } | null;
+} {
+  let sessionId: string | null = null;
+  let terminal: string | null = null;
+  let reason: string | null = null;
+  let terminalText = "";
+  let sawJson = false;
+  let model: string | null = null;
+  let modelSource: string | null = null;
+  let usage: { inputTokens: number; cachedInputTokens: number; outputTokens: number; reasoningOutputTokens: number } | null = null;
+  const modelTasks = new Set<string>();
+  const messages: string[] = [];
+  for (const line of stdout.split("\n")) {
+    const t = line.trim();
+    if (!t.startsWith("{")) continue;
+    let e: any;
+    try { e = JSON.parse(t); } catch { continue; }
+    sawJson = true;
+    if (e?.stream?.kind === "session" && typeof e.stream.id === "string") sessionId = e.stream.id;
+    const type = String(e?.payload_type ?? "");
+    const p = e?.payload ?? {};
+    if (type === "task.lifecycle.proposed" && /^model\./.test(String(p?.event?.task_kind ?? ""))) {
+      modelTasks.add(String(p.task_id ?? p.event.task_id));
+    } else if (type === "task.lifecycle.started" && modelTasks.has(String(p.task_id ?? p?.event?.task_id))) {
+      messages.push("");
+    } else if (type === "run.output.delta" && typeof p.text === "string") {
+      if (!messages.length) messages.push("");
+      messages[messages.length - 1] += p.text;
+    } else if (type === "run.model.configured") {
+      if (typeof p.model_id === "string") model = p.model_id;
+      if (typeof p.source === "string") modelSource = p.source;
+    } else if (type === "run.usage" && Array.isArray(p.models)) {
+      usage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 };
+      for (const m of p.models) {
+        usage.inputTokens += Number(m?.input_tokens) || 0;
+        usage.cachedInputTokens += Number(m?.cached_tokens) || 0;
+        usage.outputTokens += Number(m?.output_tokens) || 0;
+        usage.reasoningOutputTokens += Number(m?.reasoning_tokens) || 0;
+      }
+    } else if (type.startsWith("run.terminal.")) {
+      terminal = typeof p.terminal === "string" ? p.terminal : type.slice("run.terminal.".length);
+      reason = p.reason == null ? null : typeof p.reason === "string" ? p.reason : JSON.stringify(p.reason);
+      if (typeof p.text === "string") terminalText = p.text;
+    }
+  }
+  const last = [...messages].reverse().find((m) => m.trim());
+  return { text: (last ?? terminalText).trim(), sessionId, terminal, reason, sawJson, model, modelSource, usage };
+}
+
+function runMuse(opts: RunHeadlessOpts): RunHeadlessResult {
+  const started = Date.now();
+  const sid = opts.sessionId || randomUUID();
+  const promptFile = writePromptFile(withPreamble(opts));
+  const args = ["exec", "--json", "--prompt-file", promptFile, "--session-id", sid, ...MUSE_ALWAYS];
+  if (opts.noTools) args.push("--disable-shell", "--disable-write", "--disable-web-tools");
+  else if (opts.yolo !== false) args.push("--yolo");
+  const museModel = opts.model ?? resolveSystemModel("muse-code");
+  if (museModel) args.push("--model", museModel);
+  const museEffort = effortFor(opts, "muse-code");
+  if (museEffort) args.push("--reasoning-effort", museEffort);
+  if (opts.ephemeral && !opts.sessionId) args.push("--no-session-log");
+  if (opts.outputSchema) args.push("--output-schema", opts.outputSchema);
+  for (const img of opts.images ?? []) args.push("--image", img);
+  if (opts.webSearch === "disabled" && !opts.noTools) args.push("--disable-web-tools");
+
+  let r!: SpawnSyncReturns<string>;
+  try {
+    r = driverSpawnSync("muse", args, {
+      cwd: opts.cwd,
+      encoding: "utf8",
+      ...(typeof opts.timeoutMs === "number" ? { timeout: opts.timeoutMs } : {}),
+      maxBuffer: 64 * 1024 * 1024,
+    });
+  } finally {
+    removeTmpFiles([promptFile]);
+  }
+
+  const durationMs = Date.now() - started;
+  const exitCode = r.status ?? (r.signal ? 124 : 1);
+  const stderr = (r.stderr || "").trim();
+  const rawStdout = (r.stdout || "").trim();
+  const stream = museStreamResult(rawStdout);
+
+  // Exit 0 is not the verdict ("not a correctness guarantee", `muse exec
+  // --help`): the terminal event is. A stream that never reached one ended
+  // early (killed, or the CLI crashed) and delivered nothing reliable.
+  let streamError: string | null = null;
+  if (stream.sawJson && stream.terminal === null) streamError = "muse ended without finishing the run";
+  else if (stream.terminal !== null && stream.terminal !== "completed") {
+    streamError = `muse run ${stream.terminal}${stream.reason ? `: ${stream.reason}` : ""}`;
+  }
+  const ok = exitCode === 0 && streamError === null;
+  const lost = !!opts.sessionId && stream.modelSource === "startup";
+  const warnings = [
+    ...(((noDirGrantWarning("muse-code", opts.addDirs) as { warnings?: string[] }).warnings) ?? []),
+    ...(lost ? [`muse: resume failed: --session-id ${opts.sessionId} named no session muse still has; this run started a new session WITHOUT the previous context`] : []),
+  ];
+  return {
+    ok, runtime: "muse-code", sessionId: stream.sessionId ?? sid,
+    result: stream.sawJson ? stream.text : rawStdout,
+    ...(warnings.length ? { warnings } : {}),
+    ...(lost ? { resumeLost: true } : {}),
+    costUsd: null, costUnavailable: true,
+    ...(stream.model || museModel ? { model: (stream.model || museModel)! } : {}),
+    ...(stream.usage ? { usage: { ...stream.usage, cacheWriteInputTokens: 0 } } : {}),
+    exitCode, stderr, durationMs,
+    error: ok ? undefined : (streamError || salientError(stderr, "muse failed")),
+  };
+}
+
 /**
  * Runtimes whose CLI accepts a hard spend cap. Only claude-code takes
  * `--max-budget-usd`; the rest have no equivalent flag, so a cap handed to
@@ -3070,6 +3334,9 @@ function runInWorkspace(requested: RunHeadlessOpts): RunHeadlessResult {
   } finally {
     spawnInWorkspace = previousWorkspace;
     cleanup();
+    // The member the worker worked as ends with it, whichever run this was:
+    // the first, a correction that resumed it, or a Gauntlet candidate.
+    endSeat(requested.workspace);
   }
 }
 
@@ -3096,9 +3363,11 @@ function runConfined(opts: RunHeadlessOpts): RunHeadlessResult {
       return runQwen(opts);
     case "opencode":
       return runOpencode(opts);
+    case "muse-code":
+      return runMuse(opts);
     default: {
       const retired = retiredRuntimeMessage(opts.runtime);
-      const known = "claude-code | codex | antigravity-cli | kimi-cli | grok-cli | pi | qwen-code | opencode";
+      const known = "claude-code | codex | antigravity-cli | kimi-cli | grok-cli | pi | qwen-code | opencode | muse-code";
       return {
         ok: false, runtime: opts.runtime, sessionId: null, result: "", costUsd: null, costUnavailable: true,
         exitCode: 2, stderr: "", durationMs: 0,
@@ -3130,6 +3399,7 @@ const RUNTIME_BINS: Record<Runtime, string> = {
   "pi": "pi",
   "qwen-code": "qwen",
   "opencode": "opencode",
+  "muse-code": "muse",
 };
 
 /** True if the runtime's CLI binary is on PATH. Cross-platform: uses `where`

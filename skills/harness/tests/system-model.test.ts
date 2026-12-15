@@ -1,40 +1,43 @@
-// system-model.test.ts — resolvedor do model do sistema + saneamento.
+// system-model.test.ts — system model resolver + sanitising.
 import { describe, expect, test, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isEffortLevel, resolvePinnedEffort, resolveSystemModel, sanitizeModelId, toAlias } from "../../_shared/lib/system-model.ts";
+import { cleanModelId, isEffortLevel, resolvePinnedEffort, resolveSystemModel, runModelsRecord, runtimeModelsFile, sanitizeModelId, toAlias } from "../../_shared/lib/system-model.ts";
+import { mkdirSync, rmSync } from "node:fs";
+import { dirname } from "node:path";
+import { restoreEnv } from "./helpers/env.ts";
 
-describe("toAlias (sempre o alias para família Claude)", () => {
-  test("ids completos → alias", () => {
+describe("toAlias (always the alias for the Claude family)", () => {
+  test("full ids → alias", () => {
     expect(toAlias("claude-fable-5")).toBe("fable");
     expect(toAlias("claude-opus-4-8")).toBe("opus");
     expect(toAlias("claude-sonnet-5")).toBe("sonnet");
     expect(toAlias("claude-haiku-4-5-20251001")).toBe("haiku");
   });
-  test("aliases passam intactos", () => {
+  test("aliases pass through untouched", () => {
     expect(toAlias("opus")).toBe("opus");
     expect(toAlias("fable")).toBe("fable");
   });
-  test("models não-Claude passam intactos", () => {
+  test("non-Claude models pass through untouched", () => {
     expect(toAlias("gpt-5.3-codex")).toBe("gpt-5.3-codex");
     expect(toAlias("gemini-3-pro")).toBe("gemini-3-pro");
   });
 });
 
 describe("sanitizeModelId", () => {
-  test("caso REAL do usuário: corrupção ANSI '[1m]' vazada pelo /model", () => {
+  test("a REAL user case: ANSI '[1m]' corruption leaked by /model", () => {
     expect(sanitizeModelId("claude-fable-5[1m]")).toBe("claude-fable-5");
   });
-  test("escape ANSI real (ESC [1m)", () => {
+  test("a real ANSI escape (ESC [1m)", () => {
     expect(sanitizeModelId("\x1b[1mclaude-opus-4-8\x1b[22m")).toBe("claude-opus-4-8");
   });
-  test("ids limpos passam intactos", () => {
+  test("clean ids pass through untouched", () => {
     expect(sanitizeModelId("claude-fable-5")).toBe("claude-fable-5");
     expect(sanitizeModelId("opus")).toBe("opus");
     expect(sanitizeModelId("gpt-5.3-codex")).toBe("gpt-5.3-codex");
   });
-  test("vazio/nulo → string vazia", () => {
+  test("empty/null → empty string", () => {
     expect(sanitizeModelId("")).toBe("");
     expect(sanitizeModelId(null)).toBe("");
     expect(sanitizeModelId(undefined)).toBe("");
@@ -52,7 +55,7 @@ describe("resolveSystemModel — nothing unless the user pinned it", () => {
     delete process.env.ANTHROPIC_MODEL;
     delete process.env.CLAUDE_CONFIG_DIR;
   });
-  afterEach(() => { process.env = { ...saved }; });
+  afterEach(() => { restoreEnv(saved); });
 
   test("no pin: every runtime gets nothing, so every CLI keeps its own default", () => {
     for (const rt of ["claude-code", "codex", "antigravity-cli", "kimi-cli", "grok-cli", "pi", "qwen-code", "opencode"]) {
@@ -101,7 +104,7 @@ describe("resolveSystemModel — nothing unless the user pinned it", () => {
 describe("resolvePinnedEffort — same contract as the model", () => {
   const saved = { ...process.env };
   beforeEach(() => { delete process.env.NIRVANA_EFFORT; });
-  afterEach(() => { process.env = { ...saved }; });
+  afterEach(() => { restoreEnv(saved); });
 
   test("unset is null, so a dispatch passes no effort at all", () => {
     // Measured on the owner's machine: ~/.codex/config.toml carries
@@ -127,5 +130,61 @@ describe("resolvePinnedEffort — same contract as the model", () => {
     process.env.NIRVANA_EFFORT = "altissimo";
     expect(resolvePinnedEffort()).toBeNull();
     expect(isEffortLevel("altissimo")).toBe(false);
+  });
+});
+
+describe("resolveSystemModel — the person's choice for a runtime: the run's, the host's, then the pin", () => {
+  const saved = { ...process.env };
+  beforeEach(() => {
+    delete process.env.NIRVANA_MODEL;
+    delete process.env.NIRVANA_RUN_MODELS;
+    rmSync(runtimeModelsFile(), { force: true });
+  });
+  afterEach(() => {
+    restoreEnv(saved);
+    rmSync(runtimeModelsFile(), { force: true });
+  });
+  const keep = (models: Record<string, unknown>) => {
+    mkdirSync(dirname(runtimeModelsFile()), { recursive: true });
+    writeFileSync(runtimeModelsFile(), JSON.stringify({ models }));
+  };
+
+  test("the tests read a host folder of their own, never a host app on this machine", () => {
+    expect(runtimeModelsFile()).toBe(join(process.env.NIRVANA_HOST_DIR!, "runtime-models.json"));
+  });
+
+  test("a run's model is its runtime's only, kept whole, and beats the host's and the pin", () => {
+    process.env.NIRVANA_MODEL = "opus";
+    keep({ "claude-code": "sonnet" });
+    process.env.NIRVANA_RUN_MODELS = JSON.stringify({ "claude-code": "claude-fable-5-2", codex: "gpt-5.5" });
+    expect(resolveSystemModel("claude-code")).toBe("claude-fable-5-2");
+    expect(resolveSystemModel("codex")).toBe("gpt-5.5");
+    // The pin still applies where nothing more specific was chosen.
+    expect(resolveSystemModel("pi")).toBe("opus");
+    expect(runModelsRecord()).toEqual({ "claude-code": "claude-fable-5-2", codex: "gpt-5.5" });
+  });
+
+  test("a host's model for a runtime applies to that runtime's runs, and never to another's", () => {
+    keep({ "antigravity-cli": "gemini-3-pro", codex: "bad id;" });
+    expect(resolveSystemModel("antigravity-cli")).toBe("gemini-3-pro");
+    expect(resolveSystemModel("codex")).toBeNull();
+    expect(resolveSystemModel("claude-code")).toBeNull();
+    // Without a runtime, only the pin: what nrv doctor reports.
+    expect(resolveSystemModel()).toBeNull();
+  });
+
+  test("a broken file or variable is no choice at all", () => {
+    mkdirSync(dirname(runtimeModelsFile()), { recursive: true });
+    writeFileSync(runtimeModelsFile(), "{ not json");
+    process.env.NIRVANA_RUN_MODELS = "nope";
+    expect(resolveSystemModel("claude-code")).toBeNull();
+    expect(runModelsRecord()).toBeNull();
+  });
+
+  test("cleanModelId keeps provider/model and auto ids, and refuses anything a shell would read", () => {
+    expect(cleanModelId("gemini/gemini-2.5-pro")).toBe("gemini/gemini-2.5-pro");
+    expect(cleanModelId(" auto/best-free ")).toBe("auto/best-free");
+    expect(cleanModelId("qwen3-coder:free")).toBe("qwen3-coder:free");
+    for (const bad of ["", "-m", "a b", "x;y", "$(id)", "a`b`", 42]) expect(cleanModelId(bad)).toBe("");
   });
 });

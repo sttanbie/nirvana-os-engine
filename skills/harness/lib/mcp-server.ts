@@ -28,7 +28,14 @@ import { isSafeId } from "../../_shared/lib/run-id.ts";
 import { loadTeam, scopeLibrary, teamFileOf, teamHomeDir, TEAM_SLUG_RE } from "../../_shared/lib/team.ts";
 import { teamProjectFolder, writeTeamCost } from "../../_shared/lib/team-cost.ts";
 import { endJob, jobLogFile, jobLogTail, startDetachedJob } from "./job-launch.ts";
+import { APPROVAL_TIMEOUT_MIN, approvalsSkipped, approvalState, askApproval, askToolUse, botCaller, claimStart, grantedForCall, grantForCall, toolUseState, withoutBotEnv, type BotCaller } from "./bot-approval.ts";
+import { appendRunEvent } from "../../_shared/lib/run-events.ts";
+import { connectorLabel, connectorOfTool, connectorToolPrefix } from "../../_shared/lib/bot-connectors.ts";
+import { readBot } from "../../_shared/lib/nirvana-bots.ts";
 import { pidAlive } from "./run-ledger.ts";
+import { findSkill, isSourceSpec, listCatalog, materializeCatalogSkill, materializeSourceSkill, searchRegistry } from "../../_shared/lib/skill-catalog.ts";
+import * as os from "node:os";
+import { acceptLesson, isLessonId, LESSON_LEVELS, listLessons, rejectLesson, seatLessonsFile, type LessonLevel, type LessonStatus } from "./seat-lessons.ts";
 
 export const PROTOCOL_MODERN = "2026-07-28";
 export const PROTOCOL_LEGACY = "2025-11-25";
@@ -57,7 +64,9 @@ export const SERVER_INSTRUCTIONS = [
   "Route first: `find` lists the businesses and squads that fit a request; read them and choose.",
   "Then `dispatch` starts the work as a background job and returns its job_id at once. The work goes on if this server stops.",
   `Wait with \`job_wait\` (it returns within ${TOOL_MAX_WAIT_S} s); while it says running, call it again with the same job_id. \`job_status\` shows where a job is, \`job_cancel\` ends it, \`job_list\` lists the newest.`,
+  "`skill_search` and `skill_get` find and open Agent Skills from the person's catalog, without installing them; `dispatch` takes skills for a run.",
   "A delivered project is changed with `revise` (project id and the change), never by editing its files yourself. `team_cost` totals what a team's project cost.",
+  "A revised run proposes lessons for the seats that worked on it: `lessons_list` shows them, and only the person decides with `lessons_accept` or `lessons_reject`.",
 ].join(" ");
 
 // ── tools ────────────────────────────────────────────────────────────
@@ -91,10 +100,29 @@ export const TOOLS: ToolDef[] = [
         slug: { type: "string", description: "squad: `<squad>:<capability id>` or `<squad>`; business: the business slug; auto: omit." },
         request: { type: "string", minLength: 1, description: "The request, verbatim, in the person's words." },
         outputs_root: { type: "string", description: "Optional folder where the deliverables go (relative to the server's folder or absolute). Without it the engine picks the project's outputs folder." },
+        skills: { type: "array", items: { type: "string", minLength: 1 }, maxItems: 10, description: "Optional Agent Skills for this run: catalog ids (`skill_search` lists them), owner/repo[/path], owner/repo#name or a folder. The worker reads them by path; nothing is installed in its runtime." },
+        skills_mode: { type: "string", pattern: "^(declared|fill|off|top:[1-5])$", description: "Optional: the engine's own skill pick for this run (declared, fill, top:N, off). Without it, the skills.select setting." },
       },
       required: ["target", "request"], additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  {
+    name: "skill_search",
+    title: "Find Agent Skills",
+    description: "Agent Skills in the person's catalog that match some keywords, with what each delivers and its triage; with registry true, also skills.sh (the keywords leave the machine, so pass a few generic words, never the request). Nothing is installed. Use a skill in a dispatch with its `skills` argument, or read one now with `skill_get`. Same as `nrv skill search`.",
+    inputSchema: { type: "object", properties: {
+      keywords: { type: "string", minLength: 1, maxLength: 60, description: "A few generic keywords, like \"pdf forms\"." },
+      registry: { type: "boolean", description: "Also search skills.sh. Default false." },
+    }, required: ["keywords"], additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
+    name: "skill_get",
+    title: "Use an Agent Skill now",
+    description: "Copies one Agent Skill, checked against its digest, to a folder outside every runtime's configuration and returns its path and its SKILL.md, so this session can follow it without installing anything. id: a catalog id, owner/repo[/path], owner/repo#name or a folder. A skill its triage quarantined is refused.",
+    inputSchema: { type: "object", properties: { id: { type: "string", minLength: 1, description: "The skill: a catalog id or a source." } }, required: ["id"], additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
   {
     name: "job_status",
@@ -164,7 +192,73 @@ export const TOOLS: ToolDef[] = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
+  {
+    name: "lessons_list",
+    title: "Lessons proposed from revisions",
+    description: "The lessons a revised run proposed for the seats that worked on it (rule, level, why, date, when it stops holding), pending by default. A pending lesson does nothing; an accepted one reaches its seat's prompt from the next run. Same as `nrv lessons list --json`.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        status: { type: "string", enum: ["pending", "accepted", "rejected", "all"], description: "Which lessons; pending by default." },
+        entity: { type: "string", description: "Only the lessons of this business or squad slug." },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: "lessons_accept",
+    title: "Accept a lesson",
+    description: "Accept a proposed lesson on the person's word: from the next run it is in its seat's prompt. Optional fields rewrite it as the person says. Kept only on this computer, never in the library. Same as `nrv lessons accept <id>`.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", pattern: "^L-[0-9a-f]{10}$", description: "The lesson id lessons_list gave." },
+        rule: { type: "string", description: "The rule, reworded." },
+        level: { type: "string", enum: ["case", "class", "all"], description: "This case, the class of work, or all work." },
+        why: { type: "string" },
+        invalidated_when: { type: "string", description: "When the lesson stops holding." },
+      },
+      required: ["id"], additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "lessons_reject",
+    title: "Reject a lesson",
+    description: "Reject a proposed lesson on the person's word: it never reaches a prompt and the same draft is not proposed again. Same as `nrv lessons reject <id>`.",
+    inputSchema: { type: "object", properties: { id: { type: "string", pattern: "^L-[0-9a-f]{10}$", description: "The lesson id lessons_list gave." } }, required: ["id"], additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "approval_wait",
+    title: "Wait for the person's approval",
+    description: "For a bot only: when a bot calls dispatch or revise, the person approves the work first, and the answer is an approval id. This waits for the person, starts the work once they approve, and returns its job_id; it returns within 45 s, and while it says waiting, call it again with the same id. Only the person approves: asking again does not.",
+    inputSchema: { type: "object", properties: { id: { type: "string", description: "The approval id dispatch or revise gave." } }, required: ["id"], additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  },
 ];
+
+/** The tool a bot's Claude Code asks when the bot wants a tool it may not use on its own
+ *  (bot-turn.ts passes it as `--permission-prompt-tool`). Listed only for a bot. */
+export const PERMISSION_TOOL: ToolDef = {
+  name: "permission_prompt",
+  title: "Ask the person to approve a tool",
+  description: "Called by a bot's runtime, never by the bot: it asks the person before the bot uses one of their connectors.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      tool_name: { type: "string", description: "The tool the bot wants to use." },
+      input: { type: "object", description: "What the bot would give it." },
+      tool_use_id: { type: "string" },
+    },
+    required: ["tool_name", "input"],
+  },
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+};
+
+/** The tools this server offers: a bot's runtime also gets the permission tool. */
+export const listedTools = (): ToolDef[] => (botCaller() ? [...TOOLS, PERMISSION_TOOL] : TOOLS);
 
 interface ToolResult { content: Array<{ type: "text"; text: string }>; structuredContent?: Record<string, unknown>; isError?: boolean }
 
@@ -260,10 +354,99 @@ async function earlyEnd(id: string, signal: AbortSignal): Promise<Job | null> {
   return null;
 }
 
-async function startJob(kind: "dispatch" | "revise", script: string, args: string[], ctx: CallContext, label: string, id?: string): Promise<ToolResult> {
+/** Starts the job; for a bot, asks the person first (bot-approval.ts), unless the person turned approvals off. */
+async function startJob(kind: "dispatch" | "revise", script: string, args: string[], ctx: CallContext, label: string, request: string, id?: string): Promise<ToolResult> {
+  const caller = botCaller();
+  if (!caller) return launchJob(kind, script, args, ctx, label, id);
+  if (approvalsSkipped()) {
+    const job = id ?? newJobId();
+    appendRunEvent(caller.run, { type: "note", job: caller.job, actor: { kind: "bot", id: caller.id, name: caller.name }, data: { started: job, label, how: "approvals-skipped" } });
+    return launchJob(kind, script, args, ctx, `${label}, started without asking (approvals.mode skip)`, job, caller.cwd ?? ctx.cwd, withoutBotEnv());
+  }
+  const question = askApproval(caller, { kind, script, args, label, id: id ?? newJobId(), cwd: caller.cwd ?? ctx.cwd, request });
+  if (!question) return toolError("This call already asked the person as often as one call may. Do not start the work another way: say what you would start, and the person can start it.");
+  return awaitApproval(caller, question, ctx);
+}
+
+const APPROVAL_ID_RE = /^q-[0-9a-z]{6,12}-[0-9a-f]{4}$/;
+
+/** Waits up to TOOL_MAX_WAIT_S for the person, and starts the approved job once. */
+async function awaitApproval(caller: BotCaller, question: string, ctx: CallContext): Promise<ToolResult> {
+  const deadline = Date.now() + TOOL_MAX_WAIT_S * 1000;
+  for (;;) {
+    const now = approvalState(caller, question);
+    if (now.state === "unknown") return toolError(`There is no approval "${question}" in this call. dispatch or revise gives one.`);
+    if (now.state === "refused") {
+      if (now.by === "default") return toolError(`Nobody answered in ${APPROVAL_TIMEOUT_MIN} minutes, so the work was not started. Do not start it another way: say what you would have started.`, { approval: question, state: "refused" });
+      const said = now.answer && !/^refuse$/i.test(now.answer.trim()) ? ` They said: "${now.answer}".` : "";
+      return toolError(`The person did not approve it.${said} Do not start it another way.`, { approval: question, state: "refused", answer: now.answer });
+    }
+    if (now.state === "approved") {
+      const id = now.start.id ?? newJobId();
+      const earlier = now.started ?? claimStart(caller, question, id);
+      if (earlier) {
+        const job = getJob(store(), earlier);
+        return job ? ok(`The person approved it, and it already started.\n${describeJob(refreshJob(store(), job, pidAlive))}`, jobSummary(job)) : toolError(`The approved work was claimed as job ${earlier}, which is not in the job store.`);
+      }
+      return launchJob(now.start.kind, now.start.script, now.start.args, ctx, `${now.start.label}, approved by the person`, id, now.start.cwd, withoutBotEnv());
+    }
+    if (Date.now() >= deadline) {
+      return ok(`Waiting for the person to approve it (until ${now.deadline}). Call approval_wait with id "${question}" to keep waiting; do not ask again.`, { approval: question, state: "waiting", deadline: now.deadline });
+    }
+    await sleep(1000, ctx.signal);
+  }
+}
+
+async function toolApprovalWait(args: Record<string, unknown>, ctx: CallContext): Promise<ToolResult> {
+  const caller = botCaller();
+  if (!caller) return toolError("approval_wait is for bots: anyone else's dispatch starts at once.");
+  const id = typeof args.id === "string" ? args.id.trim() : "";
+  if (!APPROVAL_ID_RE.test(id)) return toolError(`id must be the approval id dispatch or revise gave, like q-mx1abc-1f2e (got "${id}").`);
+  return awaitApproval(caller, id, ctx);
+}
+
+/**
+ * Claude Code's question about a tool the bot may not use on its own. Only a
+ * connector of the bot's is ever allowed: an "allowed" one at once, an "ask"
+ * one when the person approves it. This is the one tool that waits for the
+ * person longer than TOOL_MAX_WAIT_S, up to APPROVAL_TIMEOUT_MIN: only Claude
+ * Code calls it, and it waits for the answer (measured on 2.1.336: 5 min 10 s).
+ */
+async function toolPermissionPrompt(args: Record<string, unknown>, ctx: CallContext): Promise<ToolResult> {
+  const decide = (decision: Record<string, unknown>) => ok(JSON.stringify(decision));
+  const caller = botCaller();
+  if (!caller) return decide({ behavior: "deny", message: "Only a bot's runtime asks this." });
+  const tool = typeof args.tool_name === "string" ? args.tool_name : "";
+  const input = args.input && typeof args.input === "object" && !Array.isArray(args.input) ? args.input : {};
+  const connector = connectorOfTool(tool, readBot(caller.id)?.connectors ?? []);
+  const note = (allowed: boolean, how: string) =>
+    appendRunEvent(caller.run, { type: "note", job: caller.job, actor: { kind: "bot", id: caller.id, name: caller.name }, data: { tool, connector: connector?.name ?? null, allowed, how } });
+  const deny = (how: string, message: string) => { note(false, how); return decide({ behavior: "deny", message }); };
+  const allow = (how: string) => { note(true, how); return decide({ behavior: "allow", updatedInput: input }); };
+  if (!connector) return deny("not-a-connector", `${tool || "That tool"} is not one this bot may use.`);
+  const label = connectorLabel(connector.name);
+  if (connector.access === "allowed") return allow("allowed");
+  if (approvalsSkipped()) return allow("approvals-skipped");
+  if (grantedForCall(caller, connector.name)) return allow("approved-for-call");
+  const question = askToolUse(caller, { tool, connector: connector.name, prefix: connectorToolPrefix(connector.name), label, input });
+  if (!question) return deny("too-many-questions", `This call already asked the person as often as one call may, so ${label} was not used. Do not try it another way: say what you would have done with it.`);
+  for (;;) {
+    const state = toolUseState(caller, question, label);
+    if (state === "approved") return allow("approved");
+    if (state === "approved-for-call") {
+      grantForCall(caller, connector.name);
+      return allow("approved-for-call");
+    }
+    if (state === "unanswered") return deny(state, `Nobody answered in ${APPROVAL_TIMEOUT_MIN} minutes, so ${label} was not used. Do not try it another way: say what you would have done with it.`);
+    if (state !== "waiting") return deny(state, `The person did not approve this use of ${label}. Do not try it another way: say what you would have done with it.`);
+    await sleep(1000, ctx.signal);
+  }
+}
+
+async function launchJob(kind: "dispatch" | "revise", script: string, args: string[], ctx: CallContext, label: string, id?: string, cwd: string = ctx.cwd, env?: NodeJS.ProcessEnv): Promise<ToolResult> {
   let db;
   try { db = store(); } catch (e) { return toolError(`The job store cannot be opened: ${(e as Error).message}. Run \`nrv doctor\` in a terminal.`); }
-  const started = startDetachedJob(db, { id, script, args, command: [kind, ...args], cwd: ctx.cwd });
+  const started = startDetachedJob(db, { id, script, args, command: [kind, ...args], cwd, ...(env ? { env } : {}) });
   if (!started.ok) return toolError(`The ${kind} could not be started in the background: ${started.error}`, jobSummary(started.job));
   const ended = await earlyEnd(started.job.id, ctx.signal);
   if (ended && !(ended.status === "finished" && ended.state === "delivered")) {
@@ -305,7 +488,54 @@ async function toolDispatch(args: Record<string, unknown>, ctx: CallContext): Pr
   }
   const outputs = typeof args.outputs_root === "string" && args.outputs_root.trim() ? [`--outputs-root=${path.resolve(ctx.cwd, args.outputs_root.trim())}`] : [];
   const label = target === "auto" ? "the automatic route" : `${target} ${slug}`;
-  return startJob("dispatch", path.join(SCRIPTS, "dispatch.ts"), [...head, ...brief, "--exec", ...outputs], ctx, label, id);
+  const specs = Array.isArray(args.skills) ? args.skills.map(v => String(v).trim()).filter(Boolean) : [];
+  if (specs.some(v => v.startsWith("-") || v.includes(","))) return toolError("a skill is a catalog id or a source; it must not start with \"-\" or hold a comma.");
+  const mode = typeof args.skills_mode === "string" && args.skills_mode.trim() ? args.skills_mode.trim() : "";
+  if (mode && !/^(declared|fill|off|top:[1-5])$/.test(mode)) return toolError("skills_mode is declared, fill, top:N (1 to 5) or off.");
+  const skillFlags = [...specs.map(v => `--skill=${v}`), ...(mode ? [`--skills=${mode}`] : [])];
+  return startJob("dispatch", path.join(SCRIPTS, "dispatch.ts"), [...head, ...brief, "--exec", ...outputs, ...skillFlags], ctx, label, request, id);
+}
+
+async function toolSkillSearch(args: Record<string, unknown>): Promise<ToolResult> {
+  const keywords = typeof args.keywords === "string" ? args.keywords.trim() : "";
+  if (!keywords) return toolError("keywords is empty.");
+  const words = keywords.toLowerCase().split(/\s+/);
+  const catalog = listCatalog().filter(s => words.some(w => `${s.id} ${s.what}`.toLowerCase().includes(w)))
+    .map(({ id, version, what, not_for, triage, selectable, catalog, needs_runtime }) => ({ id, version, what, not_for, triage, selectable, catalog, needs_runtime }));
+  let registry: Awaited<ReturnType<typeof searchRegistry>> | null = null;
+  if (args.registry === true) {
+    try { registry = await searchRegistry(keywords, { limit: 5 }); } catch (e) { return toolError((e as Error).message); }
+  }
+  const lines = [
+    catalog.length ? `In the catalog:\n${catalog.map(s => `- ${s.id} (${s.triage}): ${s.what.replace(/\s+/g, " ").slice(0, 160)}`).join("\n")}` : "Nothing in the catalog matches.",
+    ...(registry ? [registry.unreachable ? `skills.sh: ${registry.unreachable}` : registry.hits.length ? `On skills.sh:\n${registry.hits.map(h => `- ${h.spec} (${h.installs} installs)`).join("\n")}` : "Nothing on skills.sh."] : []),
+  ];
+  return ok(lines.join("\n\n"), { catalog, registry: registry ? registry.hits : null });
+}
+
+async function toolSkillGet(args: Record<string, unknown>, ctx: CallContext): Promise<ToolResult> {
+  const id = typeof args.id === "string" ? args.id.trim() : "";
+  if (!id || id.startsWith("-")) return toolError("id is a catalog id or a source.");
+  const root = path.join(process.env.NIRVANA_HOME || os.homedir(), ".nirvana", "state", "session-skills");
+  try {
+    let skill;
+    if (isSourceSpec(id)) skill = materializeSourceSkill(id, root, "request", ctx.cwd);
+    else {
+      const found = findSkill(id);
+      if (!found) return toolError(`there is no skill "${id}" in the catalog: skill_search finds one, or pass its source (owner/repo#name).`);
+      if (!found.selectable) return toolError(`${id} is quarantined by its triage and is not used until the person releases it: nrv skill release ${id}`);
+      skill = materializeCatalogSkill(found, root, "request");
+    }
+    const file = path.join(skill.path, "SKILL.md");
+    const text = fs.readFileSync(file, "utf8");
+    return ok([
+      `${skill.id} ${skill.version} is at ${skill.path}. Follow its SKILL.md below; paths inside it are relative to that folder.${skill.needs_runtime ? " It ships hooks or a plugin, which are not loaded here." : ""}`,
+      "",
+      text,
+    ].join("\n"), { id: skill.id, version: skill.version, digest: skill.digest, path: skill.path, skill_md: file, triage: skill.triage });
+  } catch (e) {
+    return toolError((e as Error).message);
+  }
 }
 
 async function toolRevise(args: Record<string, unknown>, ctx: CallContext): Promise<ToolResult> {
@@ -314,7 +544,7 @@ async function toolRevise(args: Record<string, unknown>, ctx: CallContext): Prom
   if (!isSafeId(project)) return toolError(`project must be a project id (letters, digits, '.', '_', '-'), as job_status shows it (got "${project}").`);
   if (!change.trim()) return toolError("change is empty: say what to change, in the person's words.");
   if (change.startsWith("--")) return toolError("change must not start with \"--\" (it would be read as a flag): start it with a word.");
-  return startJob("revise", path.join(SCRIPTS, "revise.ts"), [project, change], ctx, `revision of ${project}`);
+  return startJob("revise", path.join(SCRIPTS, "revise.ts"), [project, change], ctx, `revision of ${project}`, change);
 }
 
 async function toolJobWait(args: Record<string, unknown>, ctx: CallContext): Promise<ToolResult> {
@@ -412,16 +642,53 @@ function toolTeamCost(args: Record<string, unknown>, ctx: CallContext): ToolResu
   return ok(lines.join("\n"), { file: costFile, ...rest } as unknown as Record<string, unknown>);
 }
 
+function toolLessonsList(args: Record<string, unknown>): ToolResult {
+  const status = typeof args.status === "string" ? args.status : "pending";
+  if (!["pending", "accepted", "rejected", "all"].includes(status)) return toolError(`status is pending, accepted, rejected or all (got "${status}").`);
+  const entity = typeof args.entity === "string" && args.entity.trim() ? args.entity.trim() : undefined;
+  const lessons = listLessons({ ...(status === "all" ? {} : { status: status as LessonStatus }), ...(entity ? { entity } : {}) });
+  const text = lessons.length
+    ? lessons.map((l) => `${l.id} [${l.status}] ${l.entity} · seat ${l.seat} (${l.level}): ${l.rule} Why: ${l.why}. Invalidated when: ${l.invalidated_when}.`).join("\n")
+    : `No ${status === "all" ? "" : `${status} `}lesson.`;
+  return ok(text, { lessons: lessons as unknown as Record<string, unknown>[] } as Record<string, unknown>);
+}
+
+/** Accept or reject: the person's decision. A bot's call is refused, never taken as one. */
+function toolLessonDecide(action: "accept" | "reject", args: Record<string, unknown>): ToolResult {
+  if (botCaller()) return toolError("Only the person accepts or rejects a lesson: ask them, then they decide in Nirvana Desktop or with `nrv lessons`.");
+  const id = typeof args.id === "string" ? args.id.trim() : "";
+  if (!isLessonId(id)) return toolError(`id must be a lesson id like L-0a1b2c3d4e, as lessons_list shows it (got "${id}").`);
+  const level = typeof args.level === "string" ? args.level : undefined;
+  if (level && !LESSON_LEVELS.includes(level as LessonLevel)) return toolError(`level is case, class or all (got "${level}").`);
+  const text = (k: string) => (typeof args[k] === "string" ? (args[k] as string) : undefined);
+  try {
+    const lesson = action === "accept"
+      ? acceptLesson(id, { rule: text("rule"), why: text("why"), invalidated_when: text("invalidated_when"), ...(level ? { level: level as LessonLevel } : {}) })
+      : rejectLesson(id);
+    const file = seatLessonsFile(lesson.entity, lesson.seat);
+    return ok(action === "accept" ? `Accepted ${id}: the next run of ${lesson.entity} carries it for seat ${lesson.seat}.` : `Rejected ${id}.`, { lesson: lesson as unknown as Record<string, unknown>, file });
+  } catch (e) {
+    return toolError((e as Error).message);
+  }
+}
+
 export async function callTool(name: string, args: Record<string, unknown>, ctx: CallContext): Promise<ToolResult> {
   switch (name) {
     case "find": return toolFind(args);
     case "dispatch": return toolDispatch(args, ctx);
+    case "skill_search": return toolSkillSearch(args);
+    case "skill_get": return toolSkillGet(args, ctx);
     case "job_status": { const j = needJob(args); return isResult(j) ? j : ok(describeJob(j), jobSummary(j)); }
     case "job_wait": return toolJobWait(args, ctx);
     case "job_cancel": return toolJobCancel(args);
     case "job_list": return toolJobList(args);
     case "revise": return toolRevise(args, ctx);
     case "team_cost": return toolTeamCost(args, ctx);
+    case "lessons_list": return toolLessonsList(args);
+    case "lessons_accept": return toolLessonDecide("accept", args);
+    case "lessons_reject": return toolLessonDecide("reject", args);
+    case "approval_wait": return toolApprovalWait(args, ctx);
+    case "permission_prompt": return toolPermissionPrompt(args, ctx);
   }
   throw new Error(`unknown tool ${name}`);
 }
@@ -525,12 +792,12 @@ export class McpServer {
         this.reply(id, complete({}));
         return;
       case "tools/list":
-        this.reply(id, complete({ tools: TOOLS, ...(modern ? { ttlMs: 3_600_000, cacheScope: "private" } : {}) }));
+        this.reply(id, complete({ tools: listedTools(), ...(modern ? { ttlMs: 3_600_000, cacheScope: "private" } : {}) }));
         return;
       case "tools/call": {
         const name = typeof params?.name === "string" ? params.name : "";
-        if (!TOOLS.some((t) => t.name === name)) {
-          this.fail(id, { code: -32602, message: `Unknown tool "${name}". tools/list names them: ${TOOLS.map((t) => t.name).join(", ")}` });
+        if (!listedTools().some((t) => t.name === name)) {
+          this.fail(id, { code: -32602, message: `Unknown tool "${name}". tools/list names them: ${listedTools().map((t) => t.name).join(", ")}` });
           return;
         }
         const args = params?.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments) ? params.arguments : {};

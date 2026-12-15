@@ -50,6 +50,11 @@ const SQUAD_LIB = path.join(import.meta.dir, "..", "..", "..", "..", "squads", "
 const outputsLint = require_(path.join(import.meta.dir, "..", "..", "outputs-lint.js")) as {
   lintDir(dir: string): { errors: string[]; warnings: string[] };
 };
+const installLine = require_(path.join(import.meta.dir, "..", "..", "install-line.js")) as {
+  manualInstruction(cmd: unknown): string | null;
+  unknownPlatformKeys(map: unknown): string[];
+  aliasPlatformKeys(map: unknown): string[];
+};
 const mechanical = require_(path.join(SQUAD_LIB, "mechanical-fixers.js")) as {
   applyMechanicalFixes(dir: string, diff: { patches: Array<Record<string, unknown>> }): Array<{ kind: string; result: any }>;
 };
@@ -112,10 +117,16 @@ export const criteria: Criterion[] = [
   { id: "produces_untyped", severity: "warning", autofix: "none", baselineable: false, title: "produces reaches a rubric or the capability types its outputs" },
   { id: "fidelity_validated_unproven", severity: "warning", autofix: "none", baselineable: false, title: "fidelity.validated is backed by ground truth on disk" },
   { id: "portability", severity: "warning", autofix: "none", baselineable: false, title: "no machine-local path leaks out of the squad" },
-  { id: "routing_metadata_incomplete", severity: "warning", autofix: "agentic", baselineable: true, title: "keywords, example_briefs (≥3, EN and PT) and not_for declared" },
+  { id: "routing_metadata_incomplete", severity: "warning", autofix: "agentic", baselineable: true, title: "keywords, example_briefs (≥3, at least one English) and not_for declared" },
   { id: "requires_no_provider", severity: "warning", autofix: "none", baselineable: false, title: "every requires/consumes entry names a provider that exists" },
   { id: "agent_frontmatter_incomplete", severity: "warning", autofix: "mechanical", baselineable: false, title: "every agent declares frontmatter with maxTurns and tools", fixer: "agents_frontmatter_repair" },
   { id: "task_acceptance_missing", severity: "warning", autofix: "mechanical", baselineable: false, title: "every task declares acceptance criteria or outputs", fixer: "tasks_acceptance_criteria" },
+  // What `nrv activate` cannot run as written: a platform key no engine before
+  // 0.19.11 reads, an install line that only opens a page or does nothing, a
+  // hook that is not a shell line or leans on the caller's folder (field
+  // report, 2026-12-04). 0.19.11 tolerates them; older engines report a
+  // failure for a tool that was never installable from a shell.
+  { id: "dependencies_unrunnable", severity: "warning", autofix: "none", baselineable: false, title: "every install and post_install line in dependencies.yaml is a command an engine can run" },
   { id: "dependencies_missing", severity: "warning", autofix: "mechanical", baselineable: false, title: "dependencies are declared", fixer: "dependencies_synth" },
   { id: "readme_missing", severity: "warning", autofix: "mechanical", baselineable: false, title: "README.md present", fixer: "readme_scaffold" },
   { id: "not_for_dead", severity: "warning", autofix: "none", baselineable: true, title: "every not_for entry can fire against a real brief" },
@@ -415,7 +426,7 @@ function routingMetadataFindings(capabilities: Array<Record<string, unknown>>): 
     if (briefs.length < 3) missing.push(`example_briefs (${briefs.length}/3)`);
     else {
       const langs = new Set(briefs.map(classify));
-      if (!langs.has("en") || !langs.has("pt")) missing.push(`example_briefs in both EN and PT (found ${[...langs].sort().join("+") || "none"})`);
+      if (!langs.has("en")) missing.push(`an English example_brief (found ${[...langs].sort().join("+") || "none"}; other languages are optional)`);
     }
     if (!(Array.isArray(cap.not_for) && cap.not_for.length)) missing.push("not_for");
     if (missing.length) out.push(mk("routing_metadata_incomplete", `capability \`${id}\` is missing routing metadata`, missing.join(" · "), id));
@@ -470,16 +481,61 @@ function componentQualityFindings(dir: string, squad: SquadRead): Finding[] {
   for (const stem of squad.tasks) {
     let text: string;
     try { text = fs.readFileSync(path.join(tasksDir, `${stem}.md`), "utf8"); } catch { continue; }
+    // Accepts the Portuguese heading too: the library writes task docs in both. i18n-user-facing
     const hasAc = /^##+\s+(Acceptance Criteria|Crit[ée]rios? de Aceita[çc][ãa]o|Success Criteria)/im.test(text)
       || /^outputs\s*:/m.test(text) || /^acceptance_criteria\s*:/m.test(text);
     if (!hasAc) noAc.push(stem);
   }
   if (noAc.length) out.push(mk("task_acceptance_missing", `${noAc.length} task document(s) declare no acceptance criteria or outputs`, noAc.slice(0, 5).join(", ")));
 
+  const depsFile = path.join(dir, "dependencies.yaml");
+  if (fs.existsSync(depsFile)) {
+    const problems = dependencyProblems(depsFile);
+    if (problems.length) out.push(mk("dependencies_unrunnable", `${problems.length} dependencies.yaml entr${problems.length === 1 ? "y" : "ies"} cannot run as written`, problems.slice(0, 6).join("; "), "dependencies.yaml"));
+  }
   if (!["dependencies.yaml", "package.json", "pyproject.toml", "requirements.txt"].some((f) => fs.existsSync(path.join(dir, f)))) {
     out.push(mk("dependencies_missing", "no dependency manifest — an installer cannot tell what this squad needs", "dependencies.yaml"));
   }
   if (!fs.existsSync(path.join(dir, "README.md"))) out.push(mk("readme_missing", "no README.md", "README.md"));
+  return out;
+}
+
+/** One line per dependencies.yaml entry an engine cannot run as written. Exported for its test. */
+export function dependencyProblems(file: string): string[] {
+  let deps: any;
+  try { deps = parseYaml(fs.readFileSync(file, "utf8")); } catch { return ["dependencies.yaml does not parse"]; }
+  if (!deps || typeof deps !== "object") return [];
+  const out: string[] = [];
+  for (const dep of Array.isArray(deps.system) ? deps.system : []) {
+    if (!dep || typeof dep !== "object") continue;
+    const name = dep.name ?? "?";
+    if (dep.install && typeof dep.install === "object") {
+      for (const k of installLine.unknownPlatformKeys(dep.install)) out.push(`system ${name}: install.${k} is not a platform (darwin, linux, win32)`);
+      for (const k of installLine.aliasPlatformKeys(dep.install)) out.push(`system ${name}: install.${k} is read only from 0.19.11; write ${/^(mac|macos|osx)$/.test(k) ? "darwin" : "win32"}`);
+      for (const [k, cmd] of Object.entries(dep.install)) {
+        // A number or a list is no command; the activator skips it as if the platform had none.
+        if (typeof cmd !== "string") { out.push(`system ${name}: install.${k} is not a command line; write it as text`); continue; }
+        if (installLine.readsAsSentence(cmd)) { out.push(`system ${name}: install.${k} reads as an instruction, not a command; move it to manual.${k}`); continue; }
+        const manual = installLine.manualInstruction(cmd);
+        if (manual === "") out.push(`system ${name}: install.${k} does nothing; leave the platform out`);
+        else if (manual !== null) out.push(`system ${name}: install.${k} installs nothing; move it to manual.${k}`);
+      }
+    }
+    if (dep.optional === true && dep.install) out.push(`system ${name}: optional with an install line; engines before 0.19.11 run it on every activation, so move it to manual`);
+  }
+  for (const item of Array.isArray(deps.post_install) ? deps.post_install : []) {
+    if (typeof item !== "string") { out.push(`post_install: ${JSON.stringify(item).slice(0, 60)} is not a shell line`); continue; }
+    if (installLine.readsAsSentence(item)) { out.push(`post_install: "${item.slice(0, 60)}" reads as an instruction, not a command; a shell runs it as written`); continue; }
+    if (/(^|\s)\.\.?(\/|\s|$)/.test(item) && !/^\s*cd\s/.test(item)) out.push(`post_install: "${item}" uses a relative path; engines before 0.19.11 run it in the caller's folder`);
+  }
+  for (const m of Array.isArray(deps.models) ? deps.models : []) {
+    if (!m || typeof m !== "object") continue;
+    const name = m.name ?? "?";
+    // The activator reads `filename`; any other spelling is ignored without a word.
+    if (!m.filename && typeof m.file === "string") out.push(`models ${name}: \`file\` is not read; write \`filename\``);
+    else if (m.source === "url" && !m.filename) out.push(`models ${name}: a url download needs \`filename\`, the name it is saved under`);
+    else if (m.source === "huggingface" && !m.filename && !m.size_gb) out.push(`models ${name}: no \`filename\`, so the whole repository ${m.repo ?? ""} is downloaded; name the file, or declare size_gb so the buyer is asked first`);
+  }
   return out;
 }
 

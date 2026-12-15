@@ -49,6 +49,12 @@ if (!process.env.NIRVANA_STATE_DIR) {
   process.env.NIRVANA_STATE_DIR = path.join(process.env.HARNESS_LOGS_DIR!, "squads-state");
 }
 
+// And the seats' lessons (seat-lessons.ts): a fixture revision must not propose
+// or accept lessons in the owner's ~/.nirvana/state/seat-lessons.
+if (!process.env.NIRVANA_SEAT_LESSONS_DIR) {
+  process.env.NIRVANA_SEAT_LESSONS_DIR = path.join(process.env.HARNESS_LOGS_DIR!, "seat-lessons");
+}
+
 // And the library's gap log (clone-gaps.ts): a fixture seat that writes its
 // own card must not land in the owner's ~/.nirvana/state/clone-gaps.jsonl.
 if (!process.env.NIRVANA_CLONE_GAPS) {
@@ -74,6 +80,22 @@ if (process.env.NIRVANA_PROFILE === undefined) process.env.NIRVANA_PROFILE = "no
 // test is a descendant of whatever CLI started the suite. A test that exercises
 // the walk injects its own process lookup.
 if (process.env.NRV_HOST_ANCESTRY === undefined) process.env.NRV_HOST_ANCESTRY = "0";
+
+// The environment changes by keys, never as a whole: `process.env = {...}`
+// leaves every later test file of the run with a plain object, on which setting
+// TZ no longer moves the time zone (helpers/env.ts has the measurement and
+// restoreEnv). A replacement now throws in the test that writes it.
+Object.defineProperty(process, "env", { value: process.env, writable: false, configurable: false, enumerable: true });
+
+// And the Orca terminal the suite may run in. Its markers (TERM_PROGRAM=Orca,
+// ORCA_WORKTREE_ID, ORCA_TERMINAL_HANDLE, the pane keys) make the engine an
+// Orca host, so a test that inherits them projected its fixture runs onto the
+// developer's real workspace card and failed where CI, outside Orca, passed.
+// A test that exercises Orca sets its own markers.
+if (process.env.TERM_PROGRAM === "Orca") delete process.env.TERM_PROGRAM;
+for (const key of Object.keys(process.env)) {
+  if (key.startsWith("ORCA_")) delete process.env[key];
+}
 
 if (!process.env.NIRVANA_AUDIT_KEY) {
   process.env.NIRVANA_AUDIT_KEY = path.join(process.env.HARNESS_LOGS_DIR!, "audit-key");
@@ -106,6 +128,12 @@ if (process.env.NIRVANA_NOTIFY_ON_FINISH === undefined) process.env.NIRVANA_NOTI
 if (process.env.NIRVANA_ORCA_BOTS_DIR === undefined) {
   process.env.NIRVANA_ORCA_BOTS_DIR = path.join(process.env.HARNESS_LOGS_DIR!, "orca-bots");
 }
+// A host's files for the engine (a model gateway, the models it keeps per
+// runtime): a test reads its own, never a host app running on this machine.
+if (process.env.NIRVANA_HOST_DIR === undefined) {
+  process.env.NIRVANA_HOST_DIR = path.join(process.env.HARNESS_LOGS_DIR!, "host");
+}
+
 // And Hermes Agent's profiles: `nrv team sync --host hermes` writes a profile's
 // SOUL.md and `profile.yaml`, and with --create runs `hermes profile create`.
 if (process.env.NIRVANA_HERMES_HOME === undefined) {
@@ -136,4 +164,12 @@ if (process.env.NIRVANA_OPENBOT_AUTOMATION_DIR === undefined) {
 // And the job store every `nrv dispatch` records itself in (job-store.ts).
 if (process.env.NIRVANA_JOB_DB === undefined) {
   process.env.NIRVANA_JOB_DB = path.join(process.env.HARNESS_LOGS_DIR!, "jobs.sqlite");
+}
+
+// The skill catalog (0.19.23): a test reads its own, never the person's Atlas catalog or Nirvana's store.
+if (process.env.NVA_HOME === undefined) {
+  process.env.NVA_HOME = path.join(process.env.HARNESS_LOGS_DIR!, "atlas");
+}
+if (process.env.NIRVANA_SKILLS_CATALOG === undefined) {
+  process.env.NIRVANA_SKILLS_CATALOG = path.join(process.env.HARNESS_LOGS_DIR!, "skills-catalog");
 }

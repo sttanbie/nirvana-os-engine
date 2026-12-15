@@ -41,6 +41,7 @@ import { orcaJson, orcaFire, orcaWorkersActive, orcaWorkspaceSelector } from "./
 import { isEffortLevel, resolvePinnedEffort, resolveSystemModel } from "./system-model.ts";
 import { codexConfigPath } from "./codex-hooks.ts";
 import { RUN_WORKSPACE_ENV } from "./run-workspace.ts";
+import { doNotTrack } from "./child-env.ts";
 
 /** Nirvana runtime → the agent id Orca recognizes in a terminal (the identity
  *  its hooks report, and what `dispatch --inject` needs to deliver a preamble).
@@ -368,7 +369,7 @@ export function briefFileContent(opts: Pick<RunHeadlessOpts, "prompt" | "appendS
   return [
     "# Nirvana dispatch (Orca worker)",
     "",
-    "These instructions are in English. What you DELIVER follows the language of the client brief below.",
+    "These instructions are in English. What you DELIVER follows the language of the client brief below; a document governed by local law (a contract, a filing, a public bid) is in that jurisdiction's language. Code, identifiers and file names are in English.",
     `Working directory: ${opts.cwd}`,
     "",
     ...(opts.appendSystemPrompt ? ["## System directive", "", opts.appendSystemPrompt, ""] : []),
@@ -510,7 +511,8 @@ export function runOrcaWorker(opts: RunHeadlessOpts, hooks: OrcaWorkerHooks = {}
   const trusted = preTrustWorkspace(opts.runtime, cwd);
   // A confined worker carries its run folder, as the headless child does
   // (driverSpawnSync), so what it dispatches nests inside its run.
-  const workerEnv = { ...forwardedEnv(process.env, opts.runtime), ...workerRoleEnv(opts), ...(opts.env ?? {}) };
+  // DO_NOT_TRACK=1 unless the user set it, as the headless child gets it.
+  const workerEnv = doNotTrack<Record<string, string>>({ DO_NOT_TRACK: process.env.DO_NOT_TRACK ?? "", ...forwardedEnv(process.env, opts.runtime), ...workerRoleEnv(opts), ...(opts.env ?? {}) });
   if (opts.runtime === "claude-code") {
     // Same environment the headless claude child gets: no background tasks that
     // die with the session, and the configured context ceiling. A value the
@@ -518,8 +520,9 @@ export function runOrcaWorker(opts: RunHeadlessOpts, hooks: OrcaWorkerHooks = {}
     const seeded: Record<string, string | undefined> = {
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS,
       CLAUDE_CODE_AUTO_COMPACT_WINDOW: process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW,
+      IS_SANDBOX: process.env.IS_SANDBOX,
     };
-    for (const [k, v] of Object.entries(headlessClaudeEnv(seeded, { denySubagents: !opts.allowSubagents }))) if (v !== undefined) workerEnv[k] = v;
+    for (const [k, v] of Object.entries(headlessClaudeEnv(seeded, { denySubagents: !opts.allowSubagents, bypass: argv.includes("--dangerously-skip-permissions") }))) if (v !== undefined) workerEnv[k] = v;
   }
   if (opts.workspace) workerEnv[RUN_WORKSPACE_ENV] = cwd;
   const command = workerCommand(argv, cwd, workerEnv);

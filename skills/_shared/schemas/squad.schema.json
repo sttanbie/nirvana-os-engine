@@ -538,6 +538,15 @@
         "additionalProperties": false
       }
     },
+    "skills": {
+      "maxItems": 20,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 300
+      }
+    },
     "experimental_domains": {
       "default": false,
       "type": "boolean"
@@ -602,6 +611,7 @@
                   "grok-cli",
                   "qwen-code",
                   "opencode",
+                  "muse-code",
                   "cursor",
                   "openclaw"
                 ]

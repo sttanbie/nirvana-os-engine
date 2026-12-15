@@ -9,6 +9,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { acceptLesson, proposeLessons } from "../lib/seat-lessons.ts";
+import { recordRevision } from "../lib/owner-revisions.ts";
 import { runSquadHeadless, squadCloneInjection, buildSquadPrompt, capabilityContext, promptPath, executorManifest } from "../lib/squad-exec.ts";
 import { sessionKey, putSession } from "../lib/session-store.ts";
 import { SCOPE_GUARD_EN, scopeBoundary } from "../../_shared/lib/scope-guard.ts";
@@ -94,8 +96,8 @@ describe("buildSquadPrompt — framing", () => {
   });
 
   // The whole string, not a set of substrings: without a resolved capability the
-  // prompt is the one the engine has always sent — plus the resource map, which
-  // is the ONE deliberate departure from that invariant.
+  // prompt is the one the engine has always sent — plus the resource map and the
+  // seat section (0.19.29), the two deliberate departures from that invariant.
   //
   // This path is the fallback, and the fallback is the worst one: it carries an
   // alphabetical first-three of the squad's agents and tasks under a "(top 3)"
@@ -103,7 +105,7 @@ describe("buildSquadPrompt — framing", () => {
   // three and named none of the rest, and it is the path every hand-written
   // squad without `capabilities[]` lands on. Withholding the map here to keep
   // the pin green would have kept the invariant by keeping the defect.
-  test("no capability: the prompt is the historical one plus the resource map", () => {
+  test("no capability: the prompt is the historical one plus the resource map and the seat section", () => {
     const squadDir = scaffoldSquad(path.join(tmp, "squads"), "brandcraft");
     const expected = `You ARE the squad "brandcraft", running the client's brief end to end. Your output is the FINAL DELIVERABLE for the user.
 
@@ -122,10 +124,13 @@ MANIFEST-MARKER: yes
 --- do-it.md ---
 # Do it TASK-MARKER
 
+## WORKING AS YOUR AGENTS
+Your agents, by slug (the stem of their file in \`agents/\`): \`lead\`. Once the brief is read and you know the agents this request needs, run \`nrv seat plan <slug> ...\` with them in the order you expect, before you work as the first. Each time you start working as an agent, open its file and run \`nrv seat <slug>\`; to return to an agent later, run \`nrv seat <slug>\` again.
+
 ## WHAT ELSE THIS SQUAD CARRIES
 Everything below exists in \`${squadDir}\` and is **not** in this prompt. Open what you need, when you need it, one level at a time. Nothing here is mandatory, and nothing here was summarized: the file on disk is the content. A name ending in \`/\` is a subdirectory, descend into it.
 
-This directory is the source of the squad, shared by every project on this machine and read by every future run: **it is read-only for you**. Do not edit, create or delete anything here, not even to "fix" a template or note a result. Every file you produce goes to the output directory named in your sub-task.
+Forbidden in \`${squadDir}\`: edit, create, delete, rename or move any file, not even to "fix" a template or note a result. Allowed there: open and read. It is the source of the squad, shared by every project on this machine and read by every future run. Every file you produce goes to the output directory named in your sub-task.
 
 - \`agents/\` — \`lead.md\`
 - \`tasks/\` — \`do-it.md\`
@@ -138,7 +143,7 @@ This directory is the source of the squad, shared by every project on this machi
 the brief
 
 ## YOUR SUB-TASK
-Run YOUR specialty applied to the brief above. Write your deliverables under \`/out/dir\`, in the format your specialty calls for. When the brief's work lives in another folder (a project to review or fix, a new project to create), do that work there and list every path you created or changed. If the deliverable includes images, they are really generated images, never a placeholder or a generic SVG. Method and tools are yours. Deliverables follow the language of the request. Do not invoke the harness skill, and do not run \`nrv run\`/\`nrv dispatch\` for this same brief (anti-loop).
+Run YOUR specialty applied to the brief above. Write your deliverables under \`/out/dir\`, in the format your specialty calls for. When the brief's work lives in another folder (a project to review or fix, a new project to create), do that work there and list every path you created or changed. If the deliverable includes images, they are really generated images, never a placeholder or a generic SVG. Method and tools are yours. Deliverables follow the language of the request. A document governed by local law (a contract, a filing, a public bid) is in that jurisdiction's language; code, identifiers and file names are in English. Do not invoke the harness skill, and do not run \`nrv run\`/\`nrv dispatch\` for this same brief (anti-loop).
 
 If the brief mentions you by name (e.g. "use the brandcraft squad"), prioritize doing EXACTLY what the user asked in that paragraph. The user decides.
 
@@ -286,7 +291,7 @@ describe("buildSquadPrompt — the manifest the executor reads", () => {
       expect(fs.readFileSync(yamlPath, "utf8")).toContain(marker);
     }
     const p = buildSquadPrompt({
-      squadSlug: "guided", squadDir, brief: "analise a conta", outDir: "/out/dir",
+      squadSlug: "guided", squadDir, brief: "analyse the account", outDir: "/out/dir",
       cloneInjection: { block: "", decision: "DEFAULT" }, capabilityId: "analysis.report.produce",
     });
     const identity = p.slice(p.indexOf("## YOUR IDENTITY"), p.indexOf("## YOUR CAPABILITY"));
@@ -308,7 +313,7 @@ describe("buildSquadPrompt — the event-contract block (event-contract cut)", (
   test("a prompt built for a squad with a resolved capability contains the contract", () => {
     const squadDir = scaffoldCapabilitySquad(path.join(tmp, "squads"));
     const p = buildSquadPrompt({
-      squadSlug: "guided", squadDir, brief: "analise a conta", outDir: "/out/dir",
+      squadSlug: "guided", squadDir, brief: "analyse the account", outDir: "/out/dir",
       cloneInjection: { block: "", decision: "DEFAULT" },
       capabilityId: "analysis.report.produce", traceId: "01HZ-trace-x",
     });
@@ -349,7 +354,7 @@ describe("buildSquadPrompt — with a resolved capability", () => {
   test("the capability, its workflow and only the referenced components reach the prompt", () => {
     const squadDir = scaffoldCapabilitySquad(path.join(tmp, "squads"));
     const p = buildSquadPrompt({
-      squadSlug: "guided", squadDir, brief: "analise a conta", outDir: "/out/dir",
+      squadSlug: "guided", squadDir, brief: "analyse the account", outDir: "/out/dir",
       cloneInjection: { block: "", decision: "DEFAULT" },
       capabilityId: "analysis.report.produce",
     });
@@ -629,6 +634,31 @@ describe("runSquadHeadless", () => {
     // The size of what we just built, on the event where runs are inspected —
     // and the number that decides whether the run crossed the argv threshold.
     expect(ds.prompt_bytes).toBe(Buffer.byteLength(seen[0].prompt, "utf8"));
+  });
+
+  test("the squad's accepted lessons ride after the prompt, and only when there are any", () => {
+    const squadsRoot = path.join(tmp, "squads");
+    scaffoldSquad(squadsRoot, "brandcraft");
+    const saved = process.env.NIRVANA_SEAT_LESSONS_DIR;
+    process.env.NIRVANA_SEAT_LESSONS_DIR = path.join(tmp, "seat-lessons");
+    try {
+      const seen: any[] = [];
+      const go = () => runSquadHeadless({
+        squadSlug: "brandcraft", brief: "make a brand", projectId: "proj-sq-lessons", projectDir: tmp, projectRoot: tmp,
+        outputsDir: path.join(tmp, "out"), runtime: "claude-code", autonomousDirective: "D ", squadsRoot,
+        runWithCascadeImpl: ((opts: any) => { seen.push(opts); return okCascadeResult(opts); }) as any,
+      });
+      go();
+      expect(seen[0].prompt).not.toContain("Lessons from earlier corrections");
+      const run = path.join(tmp, "revised-squad-run");
+      recordRevision(run, "Always end with a one-line tagline");
+      for (const l of proposeLessons({ runDir: run, traceId: "proj-sq-0", entityKind: "squad", entity: "brandcraft", seats: null })) acceptLesson(l.id);
+      go();
+      expect(seen[1].prompt).toContain("## Lessons from earlier corrections");
+      expect(seen[1].prompt).toContain("- every seat (all): Always end with a one-line tagline");
+    } finally {
+      if (saved === undefined) delete process.env.NIRVANA_SEAT_LESSONS_DIR; else process.env.NIRVANA_SEAT_LESSONS_DIR = saved;
+    }
   });
 
   // A squad kept in the project used to validate and scaffold, then fail here:

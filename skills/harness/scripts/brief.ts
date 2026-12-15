@@ -23,6 +23,7 @@ import {
   appendDecision, briefProblems, briefSession, doneWhenCriteria, parseWorkBrief, requestFile,
   requestLooksLikePath, skeletonWithRequest, type Criterion,
 } from "../lib/work-brief.ts";
+import { ensureDir } from "../../_shared/lib/ensure-dir.ts";
 import { resolveSetting } from "../../_shared/lib/settings.ts";
 import {
   activeSkeleton, engineTemplate, findTemplate, listTemplates, resolveActiveTemplate, templateDirs,
@@ -32,6 +33,7 @@ import {
 /** Evidence only a visual self-check produces: screenshots, a visual review, a
  *  GUI walked through. Matched in English and Portuguese, the two languages
  *  briefs are written in here. */
+// i18n-user-facing: PT phrases matched against briefs
 const VISUAL_EVIDENCE = /screenshots?|screen ?captures?|capturas? de tela|revis[aã]o visual|visual review|evid[eê]ncias? (de )?(revis[aã]o )?visua|visual evidence|lighthouse/i;
 
 /** What the brief asks that the run's settings forbid. A run with
@@ -137,7 +139,7 @@ switch (sub) {
     const text = flag("--text") ?? (process.stdin.isTTY ? "" : fs.readFileSync(0, "utf8"));
     if (!text.trim()) die("nrv brief request: no words given (pass --text \"...\" or pipe them on stdin)");
     const file = requestPathFor(name);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
+    ensureDir(path.dirname(file));
     fs.writeFileSync(file, `${text.replace(/^﻿/, "").replace(/\r\n/g, "\n").trim()}\n`, "utf8");
     console.log(file);
     break;
@@ -202,7 +204,7 @@ switch (sub) {
     if (fs.existsSync(dest) && !has("--force")) die(`✗ ${dest} exists; pass --force to overwrite it`);
     let text = source.text;
     if (name !== source.name) text = text.replace(/^(---\n[\s\S]*?^name:\s*).*$/m, `$1${name}`);
-    fs.mkdirSync(dir, { recursive: true });
+    ensureDir(dir);
     fs.writeFileSync(dest, text, "utf8");
     console.log(`${dest} (from ${source.origin} ${source.name}). Edit it; keep the labels its "required" list names. Select it with: nrv config set briefing.template ${name} ${project ? "--project" : "--global"}`);
     break;

@@ -72,10 +72,15 @@ import { scopeGuard } from "../../_shared/lib/scope-guard.ts";
 import { stamp } from "../../_shared/lib/audit-provenance.ts";
 import { briefWorkDirs, workElsewhereRule } from "../../_shared/lib/brief-work-dirs.ts";
 import { briefWithRequest } from "../lib/work-brief.ts";
+import { briefWithRevisions, readRevisions, recordRevision } from "../lib/owner-revisions.ts";
 import { returnHandoffLines } from "../lib/return-handoff.ts";
 import { notifyFinish } from "../lib/finish-notice.ts";
 import { createJob, finishJob, JOB_ID_RE, noteJob, openJobStore, stateFromExit } from "../../_shared/lib/job-store.ts";
 import { JOB_ID_ENV } from "../lib/job-launch.ts";
+import { RUN_MODELS_ENV } from "../../_shared/lib/system-model.ts";
+import { removeCopiesOnExit, restoreRunSkills } from "../lib/run-skills.ts";
+import { proposeLessons } from "../lib/seat-lessons.ts";
+import { seatsThatWorked } from "../../businesses/scripts/verify-deliverable.ts";
 
 const ANSI = { reset: "\x1b[0m", bold: "\x1b[1m", dim: "\x1b[2m", green: "\x1b[32m", red: "\x1b[31m", yellow: "\x1b[33m", cyan: "\x1b[36m", lime: "\x1b[38;5;154m" };
 const noColor = process.argv.includes("--no-color") || !process.stdout.isTTY;
@@ -252,6 +257,10 @@ const metaStr = (key: string): string | null => {
 // there. The ledger's runtime is the fallback for a session that never named one.
 const sessionRuntime = ((session.runtime as string) || ledger?.row?.runtime || "") as Runtime;
 const sessionId = session.session_id as string | null;
+// The model the run was started with goes on with its revisions, on its runtime only.
+if (session.run_models && typeof session.run_models === "object" && !process.env[RUN_MODELS_ENV]) {
+  process.env[RUN_MODELS_ENV] = JSON.stringify(session.run_models);
+}
 // The worker's slug: the business's, the squad's, or "agent-x".
 const slug = ((kind === "business" ? session.business_slug : session.target_slug) as string) || sessions[0].slug;
 const projDir = session.project_dir as string;
@@ -308,6 +317,9 @@ function readBrief(): string | null {
   return null;
 }
 const brief = readBrief();
+// The owner's revisions travel with the run: this one is recorded before the
+// worker starts, and the gate below judges against the brief plus all of them.
+recordRevision(projDir, change);
 
 /** The squad's own folder, as squad-exec granted it to the run; none for a business or agent-x. */
 function squadDirs(): string[] {
@@ -398,8 +410,13 @@ onLedgerStall((stall, result, opts) => {
 const solo = role === "solo";
 // The user's USE_* rules, as the dispatch handed them to the worker.
 // With them, what kept failing this entity's gate in its recent runs.
+// The run's skills come back at the same paths: the dispatch removed its copies when it ended.
+const revisionSkills = await restoreRunSkills(projectId!, { cwd: projectRoot || process.cwd() });
+if (revisionSkills.skills.length) removeCopiesOnExit(projectId!);
+for (const note of revisionSkills.notes) console.error(c("yellow", `⚠ skill: ${note}`));
 const rulesDirective = formatRulesForDirective(loadRuntimeRules(resolveCascadeRoot(projectRoot || process.cwd()))) + openBotSpecialistsDirective()
-  + (kind === "business" || kind === "squad" ? await recurringFindingsDirective(kind, slug, { cwd: projectRoot || process.cwd() }) : "");
+  + (kind === "business" || kind === "squad" ? await recurringFindingsDirective(kind, slug, { cwd: projectRoot || process.cwd() }) : "")
+  + (revisionSkills.directive ? `\n\n${revisionSkills.directive}` : "");
 // The folders the brief places the work in: a revision works there too, and
 // is never told to move that work under the outputs root.
 const workDirs = briefWorkDirs(brief, oroot);
@@ -551,9 +568,10 @@ function rezip(): string | null {
 }
 
 const deliveryArgs: DeliveryArgs = {
-  // The run's own brief: the claims check reads its "Done when", and the judge
-  // grades against it. The change request stands in only when the run kept none.
-  brief: brief ?? change,
+  // The run's own brief followed by the owner's revisions (newest wins): the
+  // claims check reads its "Done when", and the judge grades against it. The
+  // change request stands in only when the run kept no brief.
+  brief: brief ? briefWithRevisions(brief, readRevisions(projDir)) : change,
   outputsRoot: oroot,
   // The dispatch records its --manifest in session.json, so a revision keeps
   // the completeness proof instead of silently falling back to the disk scan.
@@ -600,7 +618,9 @@ function printOutcome(result: DeliveryResult): void {
   } else if (result.state === "delivered") {
     console.log(c("green", "✓ Revision applied and delivered."));
   } else if (result.state === "delivered_with_reservations") {
-    console.log(c("yellow", "✓ Revision applied and delivered WITH RESERVATIONS (nothing serious left)."));
+    console.log(c("yellow", result.gateOutcome === "not_assessed"
+      ? "✓ Revision applied and delivered WITH RESERVATIONS: the judge could not assess every file (not approved)."
+      : "✓ Revision applied and delivered WITH RESERVATIONS (nothing serious left)."));
     if (result.reservations) console.log(c("dim", `  Reservations: ${result.reservations}`));
   } else if (result.exitCode === 2) {
     console.log(c("yellow", "⚠ Revision applied, delivery WITHHELD (exit 2)."));
@@ -616,8 +636,25 @@ function printOutcome(result: DeliveryResult): void {
   if (result.zipPath) console.log(c("dim", `  Zip:          ${result.zipPath}`));
   const finalState = result.stopped ? "stopped" : result.quotaWait ? "quota_wait" : result.state;
   for (const line of returnHandoffLines(oroot, finalState, projectId)) console.log(line);
-  notifyFinish(projectId!, finalState.replace(/_/g, " "), oroot);
+  notifyFinish(projectId!, finalState.replace(/_/g, " "), oroot, result.gateOutcome);
+  proposeSeatLessons();
   console.log("");
+}
+
+/** The run closes with revisions on record: one lesson proposal per revision
+ *  item for each seat that worked (seat-lessons.ts). Pending until the owner
+ *  accepts it; nothing here waits for that, and a failure never fails the run. */
+function proposeSeatLessons(): void {
+  if (kind !== "business" && kind !== "squad") return;
+  try {
+    const made = proposeLessons({ runDir: projDir, traceId: projectId!, entityKind: kind, entity: slug, seats: kind === "business" ? seatsThatWorked(projDir, slug) : null });
+    if (!made.length) return;
+    appendAudit({ event: "x_seat_lessons_proposed", trace_id: projectId, project_id: projectId, business_slug: kind === "business" ? slug : null,
+      target_kind: kind, target_slug: slug, lessons: made.map((l) => ({ id: l.id, seat: l.seat, level: l.level })) }, projectRoot);
+    console.log(c("cyan", `  ${made.length} lesson(s) proposed for ${slug}'s seats; they apply after you accept them: nrv lessons list`));
+  } catch (e) {
+    console.error(c("dim", `  (seat lessons not proposed: ${(e as Error)?.message ?? e})`));
+  }
 }
 
 if (!res.ok) {

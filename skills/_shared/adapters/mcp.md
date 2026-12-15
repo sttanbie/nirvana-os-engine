@@ -51,16 +51,21 @@ That answer is not an error: the agent calls `job_wait` again with the same
 | Tool | Does | Same as |
 |---|---|---|
 | `find` | The shortlist of businesses and squads (with capability ids) that fit a request. Read only. | `nrv find "<request>"` |
-| `dispatch` | `target` squad (`slug` = `<squad>:<capability id>` or `<squad>`), business (`slug` = the business) or auto (no slug); `request` verbatim; optional `outputs_root`. Returns the `job_id` at once. A request that starts with `-` goes in a brief file next to the job's log, unchanged. | `nrv dispatch … --exec --detach` |
+| `dispatch` | `target` squad (`slug` = `<squad>:<capability id>` or `<squad>`), business (`slug` = the business) or auto (no slug); `request` verbatim; optional `outputs_root`; optional `skills` (Agent Skills for the run: catalog ids or sources) and `skills_mode` (`declared`, `fill`, `top:N`, `off`). Returns the `job_id` at once. A request that starts with `-` goes in a brief file next to the job's log, unchanged. | `nrv dispatch … --exec --detach` |
+| `skill_search` | Agent Skills in the person's catalog that match `keywords`; `registry: true` adds skills.sh (only the keywords leave the machine). Installs nothing. | `nrv skill search "<keywords>"` |
+| `skill_get` | Copies one skill (`id`: catalog id or source), checked against its digest, to `~/.nirvana/state/session-skills/<id>/` and returns its path and its `SKILL.md`, so the calling session follows it without installing it. Refuses a quarantined skill. | `nrv skill show <id>` |
 | `job_status` | Where a job is, without waiting. | `nrv job status <id>` |
 | `job_wait` | Wait up to `timeout_s` (0 to 45); progress while it waits. | `nrv job wait <id>` |
 | `job_cancel` | End the job's process tree (`taskkill /T` on Windows) and close its run in the ledger. | `nrv job cancel <id>` |
 | `job_list` | The newest jobs (`limit`, `status`). | `nrv job list` |
 | `revise` | `project` and `change`; a revision as a background job. | `nrv revise <project> "<change>"` |
 | `team_cost` | A team's project cost (`team` slug or `dir`, optional `project`); writes `_COST.json`. | `nrv team cost` |
+| `lessons_list` | The lessons revised runs proposed for the seats that worked (`status`: pending by default, accepted, rejected, all; optional `entity`). Read only. | `nrv lessons list --json` |
+| `lessons_accept` | Accept one (`id`), optionally rewording `rule`, `level`, `why`, `invalidated_when`; from the next run it is in its seat's prompt. Refused for a bot: only the person decides. | `nrv lessons accept <id>` |
+| `lessons_reject` | Reject one (`id`); the same draft is not proposed again. Refused for a bot. | `nrv lessons reject <id>` |
 
 Each tool has a JSON Schema input and annotations (`readOnlyHint` on `find`,
-`job_status`, `job_wait` and `job_list`, `destructiveHint` on `job_cancel`). A
+`job_status`, `job_wait`, `job_list` and `lessons_list`, `destructiveHint` on `job_cancel` and `lessons_reject`). A
 call with a wrong input, an unknown job id or a refusal returns `isError: true`
 with text that says what to do next. An unknown tool name is a protocol error
 (-32602). The structured result of a job tool carries `job_id`, `status`,
@@ -82,7 +87,7 @@ environment and folder, so a Hermes team profile's entry carries
 ## 5. `nrv mcp register`
 
 ```
-nrv mcp register [--host claude|codex|hermes|all] [--dry-run] [--json]
+nrv mcp register [--host claude|codex|hermes|muse|all] [--dry-run] [--json]
 ```
 
 Runs only when called: install never calls it, and the person's agent runs it
@@ -96,6 +101,7 @@ without the shell's PATH still finds it and Windows needs no `.cmd` launcher.
 | Claude Code | `claude` on PATH (`NIRVANA_CLAUDE_BIN` names another) | `claude mcp add --scope user nirvana -- <bun> <mcp.ts>`; an older entry is removed first with `claude mcp remove --scope user nirvana`. The engine reads `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json`) to know whether it is already there, and backs it up before the CLI writes it. |
 | Codex | `codex` on PATH, or a Codex home (`CODEX_HOME`, else `~/.codex`; `NIRVANA_CODEX_BIN` overrides the probe) | `[mcp_servers.nirvana]` in `config.toml` with `command`, `args` and `tool_timeout_sec = 120`. An earlier `nirvana` table and its subtables are replaced; every other line stays, comments included. The edit is parsed back and refused if anything but that entry changed (an inline-table definition is left for the person). |
 | Hermes Agent | `hermes` on PATH (`NIRVANA_HERMES_BIN`) | `mcp_servers.nirvana` with `command`, `args` and `timeout: 120` in the default profile's `config.yaml` and in each Nirvana team profile's (`profiles/<id>/config.yaml` where `SOUL.md` carries a team's section). A team profile's entry adds `env: { HERMES_HOME: <profile folder> }`. Comments are kept. Hermes picks the change up with `/reload-mcp`. |
+| Muse Code | `muse` on PATH (`NIRVANA_MUSE_BIN` names another) | `muse mcp add nirvana --user -- <bun> <mcp.ts>`, which writes `mcpServers.nirvana` in `$XDG_CONFIG_HOME/muse/settings.json` (else `~/.config/muse/settings.json`); `muse mcp add` refuses a name that exists, so an older entry is removed first with `muse mcp remove nirvana --user`. The engine reads that file to know whether the entry is already there, and backs it up before the CLI writes it. Muse gives a tool 300 s by default, so no timeout is written. A new Muse session loads it. |
 
 An entry that already matches is left alone, so a second run reports
 `unchanged` and takes no backup. Every file edited is backed up first

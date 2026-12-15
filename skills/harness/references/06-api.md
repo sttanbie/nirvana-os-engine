@@ -30,7 +30,7 @@ SID=$(curl -s -X POST $API/v1/sessions -H "Authorization: Bearer $TOKEN" | jq -r
 # 2. a brief — always async; a real one takes minutes
 TRACE=$(curl -s -X POST $API/v1/sessions/$SID/briefs \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"brief":"escreva o relatório X"}' | jq -r .trace_id)
+  -d '{"brief":"write report X"}' | jq -r .trace_id)
 
 # 3. watch it work (the project's audit log, streamed)
 curl -N $API/v1/sessions/$SID/runs/$TRACE/events -H "Authorization: Bearer $TOKEN"
@@ -39,8 +39,8 @@ curl -N $API/v1/sessions/$SID/runs/$TRACE/events -H "Authorization: Bearer $TOKE
 curl -s $API/v1/sessions/$SID/runs/$TRACE -H "Authorization: Bearer $TOKEN"
 
 # 5. the artifact
-curl -s $API/v1/sessions/$SID/runs/$TRACE/artifacts/relatorio.md \
-  -H "Authorization: Bearer $TOKEN" -o relatorio.md
+curl -s $API/v1/sessions/$SID/runs/$TRACE/artifacts/report.md \
+  -H "Authorization: Bearer $TOKEN" -o report.md
 ```
 
 ## Prose in, one zip out
@@ -57,7 +57,7 @@ SID=$(curl -s -X POST $API/v1/sessions -H "Authorization: Bearer $TOKEN" | jq -r
 # `deliver: "zip"` says how you want the finished work back. Said once, here.
 TRACE=$(curl -s -X POST $API/v1/sessions/$SID/briefs \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"brief":"faça a análise competitiva e o plano de mídia","deliver":"zip"}' | jq -r .trace_id)
+  -d '{"brief":"do the competitive analysis and the media plan","deliver":"zip"}' | jq -r .trace_id)
 
 # A real brief takes minutes to hours. Poll, or register a webhook.
 until [ "$(curl -s $API/v1/jobs/$TRACE -H "Authorization: Bearer $TOKEN" | jq -r .state)" != "running" ]; do sleep 20; done
@@ -82,9 +82,9 @@ produced it:
 
 ```
 run_9f2c…/MANIFEST.json
-run_9f2c…/businesses/acme/deliverables/analise-competitiva.md
-run_9f2c…/businesses/beta/deliverables/plano-de-midia.md
-run_9f2c…/squads/design-squad/capa.png
+run_9f2c…/businesses/acme/deliverables/competitive-analysis.md
+run_9f2c…/businesses/beta/deliverables/media-plan.md
+run_9f2c…/squads/design-squad/cover.png
 ```
 
 `MANIFEST.json` is generated for the bundle: the brief, the state, the gate
@@ -156,8 +156,8 @@ NIRVANA_SERVE_SESSIONS_ROOT=/data/nirvana-sessions nrv serve --port 7777
 ```json
 {
   "state": "delivered | withheld | indeterminate | failed | running | queued",
-  "gate": "pass | fail-accepted | fail | indeterminate | null",
-  "artifacts": [{ "path": "relatorio.md", "bytes": 2413, "content_type": "text/markdown" }],
+  "gate": "pass | not_assessed | fail-accepted | fail | indeterminate | null",
+  "artifacts": [{ "path": "report.md", "bytes": 2413, "content_type": "text/markdown" }],
   "archive_url": "/v1/jobs/run_…/archive",
   "summary": "…contents of _SUMMARY.md…",
   "reservations": "…contents of _QA-RESERVATIONS.md, when the gate ran out of retries…",
@@ -168,7 +168,11 @@ NIRVANA_SERVE_SESSIONS_ROOT=/data/nirvana-sessions nrv serve --port 7777
 `state` mirrors the dispatch exit contract 1:1 (0 delivered · 2 withheld ·
 3 indeterminate). `gate: "fail-accepted"` means the retry ceiling was hit and
 the last attempt was accepted WITH the reservations in the field beside it —
-the API never hides that from the caller.
+the API never hides that from the caller. `gate: "not_assessed"` means the
+judge gave no verdict on some file while the heuristic rubrics passed it: the
+delivery went out with reservations naming each file and why, and it is not a
+pass. The run's `_STATUS.json` carries the same value, with `not_assessed[]`
+and `own_calls[]` (the choices the brief did not make, `{ text, file, line }`).
 
 ## Jobs — the polling floor
 

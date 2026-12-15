@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // supervisor.ts — the never-stall guarantee (routing-360 Phase 4).
 //
-// "O sistema não pode travar desta forma, sempre deve entregar o que foi solicitado."
+// "The system must not stall like this; it must always deliver what was asked."
 // A dispatched run may NEVER be silently forgotten. This script sweeps the
 // dispatch ledger (lib/run-ledger.ts) for runs whose lease expired and
 // recovers them:
@@ -280,8 +280,9 @@ function defaultKill(pid: number): void {
 
 /** Why the salvage landed where it landed, in one human-readable clause. */
 function salvageWhy(v: SalvageVerdict): string {
-  if (v.ceiling) return "gate passed, completeness unproven (no manifest)";
+  if (v.ceiling) return v.gate === "not_assessed" ? "the judge could not assess every file, completeness unproven (no manifest)" : "gate passed, completeness unproven (no manifest)";
   if (v.gate === "fail") return "quality gate rejected the artifacts";
+  if (v.gate === "not_assessed") return v.delivered ? "delivered with reservations: the judge could not assess every file" : "the judge could not assess every file";
   if (v.gate === "indeterminate") return "no artifact the gate knows how to judge";
   if (v.delivered) return "gate passed and the manifest proved the set complete";
   return v.detail ?? "see the audit trail";

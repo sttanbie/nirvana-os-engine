@@ -91,6 +91,7 @@ switch (cmd) {
   case "fix-squad": case "doctor-squad": runScript(join(SKILLS, "squads", "scripts", "fix-squad.ts"), rest);
   case "migrate": case "migrate-squad": runScript(join(SKILLS, "squads", "scripts", "migrate-squad.ts"), rest);
   case "memory": case "mem": runScript(join(H, "memory.ts"), rest);
+  case "lessons": case "lesson": runScript(join(H, "lessons.ts"), rest);
   case "baseline": runScript(join(H, "baseline.ts"), rest);
   case "improver": runScript(join(H, "improver.ts"), rest);
   case "embeddings": case "embedder": runScript(join(H, "embeddings.ts"), rest);
@@ -114,7 +115,10 @@ switch (cmd) {
   case "revise": runScript(join(H, "revise.ts"), rest);
   case "run-track": runScript(join(H, "run-track.ts"), rest);
   case "job": case "jobs": runScript(join(H, "job.ts"), rest);
+  case "skill": case "skills": runScript(join(H, "skill.ts"), rest);
+  case "schedule": case "schedules": runScript(join(H, "schedule.ts"), rest);
   case "mcp": runScript(join(H, "mcp.ts"), rest);
+  case "hosts": case "host": runScript(join(H, "hosts.ts"), rest);
   case "multi-target": case "mt": runScript(join(H, "multi-target.ts"), rest);
   case "supervisor": runScript(join(H, "supervisor.ts"), rest);
   case "clean": case "clean-project": case "purge": runScript(join(H, "clean-project.ts"), rest);
@@ -136,7 +140,12 @@ switch (cmd) {
   case "search": runScript(join(H, "search.ts"), rest);
   case "export": runScript(join(H, "export.ts"), rest);
   case "ask": runScript(join(H, "ask.ts"), rest);
+  case "ask-person": runScript(join(H, "ask-person.ts"), rest);
+  case "seat": runScript(join(H, "seat.ts"), rest);
+  case "scaffold": runScript(join(S, "scaffold.ts"), rest);
+  case "schema": runScript(join(S, "schema.ts"), rest);
   case "exec": runScript(join(H, "exec.ts"), rest);
+  case "muse-app": runScript(join(H, "muse-app.ts"), rest);
   case "build-catalog": runScript(join(H, "build-catalog.ts"), rest);
   case "eval-recall": runScript(join(H, "eval-recall.ts"), rest);
   case "mine-briefs": runScript(join(H, "mine-real-briefs.ts"), rest);
@@ -154,6 +163,8 @@ switch (cmd) {
   case "find-clone": case "clone-find": case "find-mind-clone": runScript(join(S, "find-clone.ts"), rest);
   case "team": case "teams": runScript(join(SKILLS, "harness", "scripts", "team.ts"), rest);
   case "bot": case "bots": runScript(join(SKILLS, "harness", "scripts", "bot.ts"), rest);
+  case "service": case "services": runScript(join(SKILLS, "harness", "scripts", "service.ts"), rest);
+  case "blueprint": case "blueprints": runScript(join(H, "blueprint.ts"), rest);
   case "performance": case "perf": runScript(join(H, "performance.ts"), rest);
   case "changes": case "surface": runScript(join(S, "nirvana-changes.ts"), rest);
   case "validate-starter": case "starter-validate": runScript(join(process.env.NIRVANA_PACKS_DIR ?? join(HOME, "nirvana-packs"), "scripts", "validate-starter.ts"), rest);

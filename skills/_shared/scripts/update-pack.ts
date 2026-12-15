@@ -5,8 +5,10 @@
  *
  *   nrv update <slug>                 downloads the current version and re-applies (overlay)
  *   nrv update <slug> --keep-clones   …but leaves every mind-clone already on disk as it is
- *                                     (--keep-squads / --keep-businesses likewise)
+ *                                     (--keep-squads / --keep-businesses / --keep-blueprints likewise)
  *   nrv update <slug> --check         only compares the installed version with the server's
+ *   nrv update <slug> --check --json  …and prints it as one line of JSON, for a host app:
+ *                                     {slug, installed, latest, newer, license, error}
  *
  * Components the buyer changed since the pack installed them are backed up
  * under ~/.nirvana/backups/packs/<slug>/<stamp>/ before the overlay writes
@@ -35,6 +37,7 @@ const RED = "\x1b[1;38;2;230;57;53m", DIM = "\x1b[2m", GRN = "\x1b[32m", YEL = "
 
 const args = process.argv.slice(2);
 const checkOnly = args.includes("--check");
+const asJson = checkOnly && args.includes("--json");
 const slugArg = args.find((a) => !a.startsWith("-")) || null;
 // The pack's own license first (~/.nirvana-license/packs/<slug>/), then the
 // single legacy file, then the current folder (license-store.ts).
@@ -84,10 +87,10 @@ function extractZip(zip: string, dest: string): boolean {
 }
 
 // Finds the content folder inside the extracted tree: the one holding squads/
-// businesses/ or mind-clones/ (the starter-pack). Works both for a full bundle
-// and for a content-only pack.
+// businesses/, mind-clones/ or blueprints/ (the starter-pack). Works both for a
+// full bundle and for a content-only pack.
 function findContentRoot(root: string): string | null {
-  const KINDS = ["squads", "businesses", "mind-clones"];
+  const KINDS = ["squads", "businesses", "mind-clones", "blueprints"];
   const queue = [root];
   while (queue.length) {
     const dir = queue.shift()!;
@@ -100,8 +103,17 @@ function findContentRoot(root: string): string | null {
   return null;
 }
 
+/** The --check --json answer: one line, so a host reads it without parsing the colored text. */
+function printCheck(slug: string | null, installed: string | null, latest: string | null, license: string | null, error: string | null): void {
+  console.log(JSON.stringify({ slug, installed, latest, newer: !!(latest && installed && latest !== installed), license, error }));
+}
+
 async function main(): Promise<number> {
   const prov = readProvenance();
+  if (!prov?.license_key && asJson) {
+    printCheck(slugArg, slugArg ? installedVersion(slugArg) : null, null, null, "no license for this pack on this computer");
+    return 0;
+  }
   if (!prov?.license_key) {
     // Say WHERE we looked. The old message named neither path, so a buyer who
     // hit it had nothing to check and nothing to report: the same three causes
@@ -140,12 +152,17 @@ async function main(): Promise<number> {
       });
       const j: Record<string, unknown> = await res.json().catch(() => ({}));
       const remote = (j.version as string) || null;
+      if (asJson) {
+        printCheck(slug, installed, remote, (j.status as string) ?? null, res.ok ? null : (j.error as string) || `HTTP ${res.status}`);
+        return 0;
+      }
       console.log(`\n${RED}Nirvana-OS — pack '${slug}'${RST}`);
       console.log(`  installed: ${installed ?? "?"}   server: ${remote ?? "?"}   license: ${j.status ?? "?"}`);
       if (remote && installed && remote !== installed) console.log(`  ${GRN}↑ update available — run: nrv update ${slug}${RST}\n`);
       else if (remote && installed) console.log(`  ${DIM}already up to date.${RST}\n`);
       else console.log(`  ${DIM}(no version to compare — run the update to force it).${RST}\n`);
     } catch (e) {
+      if (asJson) { printCheck(slug, installed, null, null, `no connection (${(e as Error).message})`); return 0; }
       console.log(`\n${YEL}No connection to check (${(e as Error).message}). Offline use stays available.${RST}\n`);
     }
     return 0;
@@ -191,7 +208,7 @@ async function main(): Promise<number> {
   }
   const content = findContentRoot(xdir);
   if (!content) {
-    console.log(`  ${RED}Content (squads/businesses/mind-clones) not found in the downloaded pack.${RST}\n`);
+    console.log(`  ${RED}Content (squads/businesses/mind-clones/blueprints) not found in the downloaded pack.${RST}\n`);
     rmSync(tmp, { recursive: true, force: true });
     return 1;
   }
@@ -200,7 +217,7 @@ async function main(): Promise<number> {
   const ic = spawnSync(process.execPath, [
     join(SKILLS, "_shared", "scripts", "install-content.ts"),
     content, "--slug", slug, ...(version ? ["--version", version] : []),
-    // Pass-through: --keep-clones / --keep-squads / --keep-businesses / --no-index.
+    // Pass-through: --keep-clones / --keep-squads / --keep-businesses / --keep-blueprints / --no-index.
     ...args.filter((a) => a.startsWith("--keep") || a === "--no-index"),
   ], { windowsHide: true, stdio: "inherit" });
 

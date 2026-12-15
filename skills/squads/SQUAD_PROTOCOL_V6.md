@@ -175,7 +175,7 @@ Only the first level of `workflows/` is protocol surface; nested trees are neith
 
 ### 5.3 Host dependencies
 
-`dependencies.yaml` declares what the engine cannot install and what an installer must know. Absent means self-contained, and the gate warns (`dependencies_missing`). Sections: `system:` (programs on PATH: `name`, `check`, per-platform `install`), `python:` and `node:` (packages), `env_vars:` (credentials by name, with `required:` and `description:`) and `mcps:` (`name`, `purpose`, `required`). Credentials and MCP servers belong to the host runtime and the operator (§9.3).
+`dependencies.yaml` declares what the engine cannot install and what an installer must know. Absent means self-contained, and the gate warns (`dependencies_missing`). Sections: `system:` (programs on PATH: `name`, `check`, per-platform `install` with real commands only, `manual` for what a person does where no command installs it, `optional: true` for a tool the squad runs without; platform keys are `darwin`, `linux`, `win32`), `python:` and `node:` (packages), `env_vars:` (credentials by name, with `required:` and `description:`) and `mcps:` (`name`, `purpose`, `required`). Credentials and MCP servers belong to the host runtime and the operator (§9.3).
 
 Each squad's packages install into its own environment, `~/.nirvana/envs/<slug>/`: `node_modules` from a `package.json` holding the `node:` entries with their versions exactly as written, one folder per sub-app under `subapps/<dir>/`, and a `.venv` for `python:` (uv when it is on PATH, `python -m venv` and pip otherwise). Two squads that pin different versions of a package each get theirs. A dispatch prepares the environment of every squad about to run, installing only when the declared specs changed since the last successful install, and `nrv activate <slug>` does the same ahead of time. A squad ships no `node_modules` and no `.venv` and does not rely on one: the worker runs with `NODE_PATH`, a Node ESM resolve hook in `NODE_OPTIONS` and `PATH` pointed at the environment, its prompt or card names the squad's Python interpreter, and an `npx` shim first on that `PATH` runs `npx <bin>` from the environment (anything it does not recognize goes to the real `npx`). The one thing the engine puts in the squad folder is a `node_modules` link to the environment (a symlink, a junction on Windows), in the squad and in each sub-app, for tools that ignore `NODE_PATH`. It is made only when missing, broken or pointing at a legacy store or another environment, never over a real `node_modules`, and skipped silently when the folder is read-only; nothing depends on it. The squad's `.gitignore` is not edited: inside a git work tree, `node_modules` goes into the repository's untracked `.git/info/exclude`. `node:` entries marked `global` stay machine-level installs.
 
@@ -533,13 +533,14 @@ capabilities:
     inputs:  [{ name: video_file, type: file, formats: [mp4, mov, webm] }]
     outputs: [{ name: analysis, type: json, schema: schemas/video-analysis.json }]
     invoke: { type: workflow, ref: workflows/analyze-video }
-    examples: ["transcribe an Instagram video", "transcrever vídeo do Instagram"]
+    examples: ["transcribe an Instagram video", "analyze a reel"]
     produces: [video-analysis]
-    keywords: ["video analysis", "análise de vídeo", "analise de video"]
+    keywords: ["video analysis", "reel analysis", "video transcript"]
     example_briefs:
       - "analyze this reel and tell me why the hook works"
-      - "preciso transcrever e analisar os criativos em vídeo da campanha"
-      - "quero entender o gancho dos primeiros três segundos do vídeo"
+      - "I need the campaign's video ads transcribed and analyzed"
+      - "help me understand the hook in the first three seconds of this video"
+      - "transcrever vídeo do Instagram"   # optional: a Portuguese brief, for users who write in it
     not_for: ["lecture slides", "audio only"]
     acceptance:
       - { id: transcript_present, description: "the analysis has a timestamped transcript", blocking: true }
@@ -580,7 +581,7 @@ Enforced by `CapabilitySchema` (`.strict()`):
 | `evaluator` | §30 |
 | `requires[]`, `consumes[]` | §31 |
 
-The routing fields (`produces`, `keywords`, `example_briefs`, `not_for`) have their own contract in `skills/_shared/ROUTING_METADATA_CONTRACT.md`. In short: at least three `example_briefs`, at least one in English and one in Portuguese, phrased as a real user would, in conjugated and infinitive verb forms, never containing the squad's own slug; `keywords` ship each concept as an English, Portuguese and unaccented group; `not_for` follows §33. The gate reports gaps as `routing_metadata_incomplete`, and creation is not finished until the self-retrieval gate (`bun skills/_shared/scripts/self-retrieval-gate.ts <slug>`) passes.
+The routing fields (`produces`, `keywords`, `example_briefs`, `not_for`) have their own contract in `skills/_shared/ROUTING_METADATA_CONTRACT.md`. In short: at least three `example_briefs`, at least one in English (other languages optional), phrased as a real user would, in the verb forms people type, never containing the squad's own slug; `keywords` ship each concept as a group, English first, plus the forms of any other language the squad's users write in, accented and unaccented; `not_for` follows §33. The gate reports gaps as `routing_metadata_incomplete`, and creation is not finished until the self-retrieval gate (`bun skills/_shared/scripts/self-retrieval-gate.ts <slug>`) passes.
 
 ### 22.5 Invoke contract
 
@@ -714,7 +715,7 @@ A matcher emits a typed signal and never silently picks the best of bad options.
 ### 24.5 CLI
 
 ```bash
-nrv find "transcrever vídeo do Instagram"      # dry-run discovery: signal, capability, squad, score
+nrv find "transcribe an Instagram video"       # dry-run discovery: signal, capability, squad, score
 nrv index                                      # rebuild the registry
 nrv list-squads                                # what is installed
 ```
@@ -1080,7 +1081,7 @@ Form: two to four content words, no parentheses and **no id suffix**. This repla
 ```yaml
 not_for:
   - "logo design"         # good
-  - "identidade visual"   # good, a separate entry per language
+  - "visual identity"     # good, one concept per entry
   # bad: "logo design and visual identity work (use design-system-nirvana)"
 ```
 
@@ -1132,9 +1133,10 @@ The catalog lives in `skills/_shared/lib/verify/kinds/squad.ts` and is exactly w
 | `requires_no_provider` | every `requires` and `consumes` has a provider (§31.2) | warning | none |
 | `agent_frontmatter_incomplete` | every agent has frontmatter with `maxTurns` and `tools` | warning | `agents_frontmatter_repair` |
 | `task_acceptance_missing` | every task has acceptance criteria or `outputs:` | warning | `tasks_acceptance_criteria` |
+| `dependencies_unrunnable` | every install and post_install line is a command an engine can run | warning | — |
 | `dependencies_missing` | a dependency manifest exists | warning | `dependencies_synth` |
 | `readme_missing` | `README.md` exists | warning | `readme_scaffold` |
-| `routing_metadata_incomplete` | `keywords`, `example_briefs` (3 or more, English and Portuguese) and `not_for` declared | warning, baselineable | agentic |
+| `routing_metadata_incomplete` | `keywords`, `example_briefs` (3 or more, at least one in English) and `not_for` declared | warning, baselineable | agentic |
 | `not_for_dead` | every `not_for` entry can fire against a real brief | warning, baselineable | none |
 | `produces_untyped` | `produces` reaches a rubric, or the capability types its outputs | warning | none |
 | `fidelity_validated_unproven` | a `validated` status has evidence on disk | warning | none |

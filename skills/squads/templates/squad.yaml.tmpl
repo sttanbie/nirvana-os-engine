@@ -23,9 +23,8 @@ tags: [{{TAG_1}}, {{TAG_2}}]              # busca livre
 # ─────────────────────────────────────────────────────────────────────
 capabilities:
   - id: {{CAPABILITY_ID}}                 # dotted, >=3 segments. Ex: marketing.funnel.create
-    description: >
-      {{CAPABILITY_DESCRIPTION}}          # 20-1500 chars, canonical ENGLISH, concrete and
-                                          # front-loaded (contract §1). Never truncate.
+    # 20-1500 chars, canonical ENGLISH, concrete and front-loaded (contract §1). Never truncate.
+    description: "{{CAPABILITY_DESCRIPTION}}"
     domains: [{{CAPABILITY_DOMAINS}}]     # 1-5 domains from CAPABILITY_CATALOG_V1.yaml
     invoke:
       type: workflow                      # workflow | task | agent
@@ -70,7 +69,6 @@ capabilities:
       threshold: 0.85
     score_boost: 1.0                      # 0.0-2.0; harness multiplica score de discovery
     model_hint: sonnet                    # haiku | sonnet | opus | inherit
-    estimated_cost_usd: 0.50              # opcional, usado para budget pre-flight
 
   # Adicione mais capabilities seguindo o snippet em
   # ~/.claude/skills/squads/templates/capability-block.tmpl
