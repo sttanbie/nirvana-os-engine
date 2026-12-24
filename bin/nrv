@@ -7,6 +7,7 @@
 # Usage:
 #   nrv glance [--allow-actions]          → web cockpit (alias of `glance`)
 #   nrv route "<brief>"                   → route a brief through the harness
+#   nrv runtime-pick "<brief>" [--host <rt>] → the runtime a dispatch of it would run on, and why
 #   nrv use-businesses "<brief>"          → route forcing business-first preference
 #   nrv use-squads "<brief>"              → route forcing squad-first preference
 #   nrv find "<query>"                    → dry-run capability discovery
@@ -139,6 +140,8 @@ case "$cmd" in
     exec "$BUN_BIN" "$SKILLS/harness/scripts/glance.ts" "$@" ;;
   route)
     exec "$BUN_BIN" "$SKILLS/harness/scripts/route.ts" "$@" ;;
+  runtime-pick)
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/runtime-pick.ts" "$@" ;;
   use-businesses|business|businesses)
     exec "$BUN_BIN" "$SKILLS/harness/scripts/route.ts" "$@" --prefer business ;;
   use-squads|squad|squads)
@@ -156,6 +159,9 @@ case "$cmd" in
     exec "$BUN_BIN" "$SKILLS/harness/scripts/intake.ts" "$@" ;;
   media)
     exec "$BUN_BIN" "$SKILLS/harness/scripts/media.ts" "$@" ;;
+  browser|computer|tools)
+    # The browser and the computer every worker has (harness/scripts/agent-tools.ts), as nrv.ts does.
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/agent-tools.ts" "$cmd" "$@" ;;
   watch|tail)
     exec "$BUN_BIN" "$SKILLS/harness/scripts/watch.ts" "$@" ;;
   watch-fs|fswatch)
@@ -237,7 +243,16 @@ case "$cmd" in
     # nrv deps [status|scan|adopt|link|install|env] — the single dependency home
     exec "$BUN_BIN" "$SKILLS/_shared/scripts/deps.ts" "$@" ;;
   doctor|capability-doctor)
-    # nrv doctor [--system|--capability]
+    # nrv doctor [--system|--capability|--judge]
+    # --judge anywhere: one short call to the quality judge on each runtime
+    # (harness/scripts/judge-check.ts), with the other arguments, as nrv.ts does.
+    for arg in "$@"; do
+      if [ "$arg" = "--judge" ]; then
+        rest=()
+        for arg in "$@"; do [ "$arg" = "--judge" ] || rest+=("$arg"); done
+        exec "$BUN_BIN" "$SKILLS/harness/scripts/judge-check.ts" ${rest[@]+"${rest[@]}"}
+      fi
+    done
     case "${1:-system}" in
       --capability|capability) shift; exec "$BUN_BIN" "$SKILLS/_shared/scripts/capability-doctor.ts" "$@" ;;
       --system|system|"") exec "$BUN_BIN" "$SKILLS/harness/scripts/doctor-system.ts" "$@" ;;
@@ -257,8 +272,12 @@ case "$cmd" in
     exec "$BUN_BIN" "$SKILLS/harness/scripts/dispatch.ts" "$@" --exec ;;
   auto)
     exec "$BUN_BIN" "$SKILLS/harness/scripts/dispatch.ts" "$@" --exec --auto ;;
+  versions|version-history)
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/versions.ts" "$@" ;;
   revise)
     exec "$BUN_BIN" "$SKILLS/harness/scripts/revise.ts" "$@" ;;
+  work)
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/work.ts" "$@" ;;
   run-track)
     exec "$BUN_BIN" "$SKILLS/harness/scripts/run-track.ts" "$@" ;;
   job|jobs)
@@ -269,6 +288,8 @@ case "$cmd" in
     exec "$BUN_BIN" "$SKILLS/harness/scripts/schedule.ts" "$@" ;;
   mcp)
     exec "$BUN_BIN" "$SKILLS/harness/scripts/mcp.ts" "$@" ;;
+  cloud)
+    exec "$BUN_BIN" "$SKILLS/harness/scripts/cloud.ts" "$@" ;;
   multi-target|mt)
     exec "$BUN_BIN" "$SKILLS/harness/scripts/multi-target.ts" "$@" ;;
   supervisor)
@@ -311,6 +332,8 @@ case "$cmd" in
     exec "$BUN_BIN" "$SKILLS/harness/scripts/seat.ts" "$@" ;;
   scaffold)
     exec "$BUN_BIN" "$SKILLS/_shared/scripts/scaffold.ts" "$@" ;;
+  link)
+    exec "$BUN_BIN" "$SKILLS/_shared/scripts/link.ts" "$@" ;;
   schema)
     exec "$BUN_BIN" "$SKILLS/_shared/scripts/schema.ts" "$@" ;;
   exec)

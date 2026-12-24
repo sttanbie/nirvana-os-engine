@@ -36,6 +36,11 @@ without them. Each label starts a line and ends in a colon; `Decisions` and
 to `Decisions`. `Session` is `new`, or `continue <project>` to continue that
 project's worker session (the same as `--continue-from <project>`).
 
+`Runtime calls` is optional, for a work whose pieces another runtime makes:
+`Runtime calls: codex, images, up to 25` names the runtime (`codex` or
+`claude-code`), for what and how many calls, corrections included. Without it
+the work gets 10; `none` gives it none.
+
 ## How to write it
 
 - **The goal, not a list of rules.** Say what done looks like and why it
@@ -63,8 +68,8 @@ project's worker session (the same as `--continue-from <project>`).
 
 ## What the run can prove
 
-Ask only for what the run can prove under its settings. With
-`execution.visual_checks` off (every profile but `max`) workers take no
-screenshots and drive no GUI, so evidence of a visual review is the user's to
-give, never a criterion. A brief does not describe or change settings;
+Ask only for what the run can prove under its settings. Workers take no
+screenshots and drive no GUI, so evidence of a visual review is never a
+criterion: when the user wants the work looked at, the judge looks at it once,
+at the end (`--look visual` or `full`). A brief does not describe or change settings;
 `nrv config set` does, before the dispatch, when the user asked.

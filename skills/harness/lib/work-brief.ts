@@ -9,7 +9,8 @@
 //
 //   Goal       ← "Your part"            Request ← "Request (verbatim)"
 //   Deliver    ← "Output"               Decisions, Inputs, Done when, Session,
-//                                       Suggested structure, Method, Explain back
+//                                       Suggested structure, Method, Explain back,
+//                                       Runtime calls
 //
 // The engine writes none of the content; it checks the labels a template
 // requires, reads "Done when" as criteria d1..dn, resolves a Request given by
@@ -24,7 +25,7 @@ import type { BriefAltitude } from "./brief-altitude.ts";
 export const BRIEF_SECTIONS = ["Request (verbatim)", "Decisions", "Your part", "Inputs", "Done when", "Output"] as const;
 
 /** Every label the engine reads, in its canonical name. */
-export const BRIEF_LABELS = ["Goal", "Request", "Decisions", "Inputs", "Suggested structure", "Method", "Deliver", "Explain back", "Done when", "Session"] as const;
+export const BRIEF_LABELS = ["Goal", "Request", "Decisions", "Inputs", "Suggested structure", "Method", "Deliver", "Explain back", "Done when", "Runtime calls", "Session"] as const;
 export type BriefLabel = (typeof BRIEF_LABELS)[number];
 
 /** The older names of a label: the six-section brief's headings. */
@@ -145,9 +146,13 @@ function requirementGaps(parsed: ParsedBrief, required: string[]): { missing: st
   return { missing, empty };
 }
 
-/** What a brief lacks against a template's required labels (default: its format's). */
-export function briefProblems(parsed: ParsedBrief, required?: string[]): string[] {
-  const asLabels = parsed.format === "labels";
+/** What a brief lacks against a template's required labels (default: its
+ *  format's), each name spelled the way `format` writes it (default: the
+ *  brief's own). A brief in neither format is checked against the template in
+ *  force, and the problems are written in that template's format: a slim
+ *  template's `Request:` was asked for as `## Request` (2026-12-15). */
+export function briefProblems(parsed: ParsedBrief, required?: string[], format: "sections" | "labels" = parsed.format === "labels" ? "labels" : "sections"): string[] {
+  const asLabels = format === "labels";
   const { missing, empty } = required
     ? requirementGaps(parsed, required)
     : { missing: parsed.missing, empty: parsed.empty };

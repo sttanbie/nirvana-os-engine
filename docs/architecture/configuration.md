@@ -62,6 +62,10 @@ Generated from the schema. `nrv config explain <key>` shows the description of e
 | `approvals.mode` | `NIRVANA_APPROVALS` | `ask` | global, project | ask / skip. `ask`: work a bot starts (`dispatch`, `revise`), and each use of a connector it only uses on request, wait for the person's answer. `skip`: they start right away, recorded in the call's events, and the apps that read the key also stop asking. A connector the bot was not given stays refused |
 | `execution.child_env` | `NIRVANA_CHILD_ENV` | `inherit` | global, project | inherit / declared (`nrv serve` uses `declared` unless `NIRVANA_SERVE_CHILD_ENV=inherit`) |
 | `execution.max_dispatch_depth` | `NIRVANA_MAX_DISPATCH_DEPTH` | `4` | global, project | integer >= 0; 0 = unlimited. The chain of agents dispatching agents. In the terminal: business (1), seat (2), squad used by the seat (3). In Glance the maestro is itself a child and everything goes down one level, hence 4 |
+| `execution.runtime_calls` | `NIRVANA_RUNTIME_CALLS` | `10` | global, project | integer >= 0; 0 = none. How many times a business, or a squad dispatched on its own, may ask another runtime for a piece of its work when the brief has no `Runtime calls` line. Corrections and revisions use the same balance |
+| `execution.runtime_calls_max` | `NIRVANA_RUNTIME_CALLS_MAX` | `40` | global, project | integer >= 0. The most a brief may declare; a brief that asks for more stops before the work starts |
+| `execution.runtime_calls_parallel` | `NIRVANA_RUNTIME_CALLS_PARALLEL` | `3` | global, project | integer >= 1. Calls of one work running at the same time |
+| `execution.runtime_call_timeout_min` | `NIRVANA_RUNTIME_CALL_TIMEOUT_MIN` | `10` | global, project | number > 0 (minutes, fractions allowed). Each call ends at this time |
 | `execution.business_mode` | `NIRVANA_BUSINESS_MODE` | `chain` | global, project | chain / session. How a business runs when the request carries neither `--team` nor `--single`: `chain` is the director plus one session per role, in series; `session` is a single session with the roles as runtime subagents |
 | `glance.execution` | `NIRVANA_GLANCE_EXECUTION` | `true` | global, project | true / false |
 | `glance.maestro_max_budget_usd` | none | `5` | global, project | number >= 0 (USD); 0 = no ceiling |
@@ -89,7 +93,7 @@ Generated from the schema. `nrv config explain <key>` shows the description of e
 | `baselines.squad_capability_usd` | none | `0.3` | global, project | number >= 0 (USD) |
 | `baselines.business_usd` | none | `0.8` | global, project | number >= 0 (USD) |
 | `baselines.per_handoff_usd` | none | `0.05` | global, project | number >= 0 (USD) |
-| `quality_gate.judge_enabled` | `NIRVANA_JUDGE_ENABLED` | `reports` | global, project | reports / true / false |
+| `quality_gate.judge_enabled` | `NIRVANA_JUDGE_ENABLED` | `reports` | global, project | reports / visual / true / false |
 | `quality_gate.max_revisions` | none | `2` | global, project | integer >= 0 |
 | `quality_gate.escalate_after` | none | `2` | global, project | integer >= 0 |
 | `quality_gate.rubric_fallback` | none | `prose_shortform` | global, project | rubric name |
@@ -100,6 +104,8 @@ Legacy variable forms, kept for compatibility: `NIRVANA_MULTI_TARGET_KILL_SWITCH
 `updates.check` is the only global-only key: the release check belongs to the machine, not the project. The bash `bin/nrv`, which decides before any Bun code whether to print the release notice, still reads only the variable and `CI`. With `updates.check: false` in the global file, the Bun refresher writes a cache without a notice, and bash prints nothing and does not relaunch it.
 
 Turning off the LLM judge: `nrv config set quality_gate.judge_enabled false` (or `off`) turns it off for the machine or the project, `NIRVANA_JUDGE_ENABLED=false` turns it off in the environment, and `nrv dispatch ... --no-judge` turns it off for a single run. With the judge off, the offline heuristic gate keeps running and the run still records a verdict.
+
+The judge acts once, on the finished work. `reports` reads its text, `visual` looks at its pages, pictures and documents, `true` does both; `--look text|visual|full`, on a dispatch or on `nrv work judge`, chooses for one work and wins over the setting and over `delivery.check`. A work done in several dispatches gives each of them `--part-of <work>`: a part gets the automatic checks and no judge, and `nrv work judge <work>` judges all of them together when the last has ended.
 
 ## Brief templates
 

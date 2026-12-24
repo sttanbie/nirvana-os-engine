@@ -71,6 +71,21 @@ export function readRunSession(projectId: string, cwd: string = process.cwd(), h
   }
 }
 
+/**
+ * The folder the run of a job keeps its messages in: the job's own, or, for a
+ * revision, the folder of the run it goes on with, which is where its worker
+ * reads them (`nrv revise` works in that run's workspace and keeps no folder of
+ * its own). Null while a dispatch has not opened its folder yet, or when a
+ * revision's run has no single session to find it by.
+ */
+export function messageFolderOfJob(job: { run_dir: string | null; command: readonly string[]; project: string | null; cwd: string }): string | null {
+  if (job.run_dir) return job.run_dir;
+  if (job.command[0] !== "revise" || !job.project) return null;
+  const session = readRunSession(job.project, job.cwd);
+  const workspace = session.ok ? session.data.workspace : null;
+  return typeof workspace === "string" && fs.existsSync(workspace) ? workspace : null;
+}
+
 /** The worker a session file belongs to: a business's slug, a squad's, or agent-x. */
 export function sessionTarget(s: RunSessionFile, data: Record<string, any>): string {
   return (s.kind === "business" ? data.business_slug : data.target_slug) || s.slug;
@@ -124,6 +139,9 @@ export interface WorkerSession {
   manifest?: string | null;
 }
 
+/** What a run started with `--safe` leaves in its session.json: its revisions are restricted too (revise.ts). */
+export const restrictedRecord = (argv: string[] = process.argv): { safe?: true } => (argv.includes("--safe") ? { safe: true } : {});
+
 /** Writes `<projectDir>/session.json` for a squad or agent-x worker and returns
  *  its path and contents, so a caller can rewrite it when a correction round
  *  mints a new session id. */
@@ -137,6 +155,7 @@ export function writeWorkerSession(s: WorkerSession): { file: string; data: Reco
     created_at: new Date().toISOString(),
     // The model the run was started with, so a revision continues on it.
     run_models: runModelsRecord(),
+    ...restrictedRecord(),
   };
   ensureDir(s.projectDir);
   const file = path.join(s.projectDir, "session.json");

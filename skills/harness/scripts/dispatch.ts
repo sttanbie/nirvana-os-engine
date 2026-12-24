@@ -45,7 +45,7 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { runHeadless, runtimeAvailable, AUTONOMOUS_DIRECTIVE, LEDGER_DEFAULT_TIMEOUT_MS, type Runtime } from "../lib/host-agent-driver.ts";
-import { continueSessionOnNextWorker, listRuntimes, onLedgerStall, retiredRuntimeMessage } from "../../_shared/lib/host-agent-driver.ts";
+import { continueSessionOnNextWorker, inheritedEffort, listRuntimes, onLedgerStall, retiredRuntimeMessage } from "../../_shared/lib/host-agent-driver.ts";
 import { reportStall, STALLED_EXIT } from "../lib/stall-guard.ts";
 import { amplify } from "../lib/amplifier.ts";
 import { proxyEnrichBrief } from "../lib/brief-proxy.ts";
@@ -61,6 +61,7 @@ import { openMausBotAutoSetup } from "../../_shared/lib/openmausbot.ts";
 import { openBotAutoSetup } from "../../_shared/lib/openbot.ts";
 import { openBotSpecialistsDirective } from "../../_shared/lib/openbot-call.ts";
 import { hostServicesDirective } from "../../_shared/lib/host-services.ts";
+import { agentToolsDirective } from "../../_shared/lib/agent-tools.ts";
 import { recurringFindingsDirective } from "../lib/entity-performance.ts";
 import { ProjectService } from "../lib/control-plane/project-service.ts";
 import { nestedOutputsBase, runFolderOf } from "../../_shared/lib/run-workspace.ts";
@@ -73,25 +74,29 @@ import { runWithCascade } from "../lib/cascade-runner.ts";
 import { resolveCascadeRoot, loadCascade, nextAfter } from "../lib/cascade.ts";
 import { classify } from "../lib/quota-detector.ts";
 import { isInCooldown, getCooldown, markCooldown } from "../lib/cooldown-registry.ts";
-import { canonicalRuntimeName, loadRuntimeRules, decideRuntime, detectSessionHost, formatRulesForDirective, matchedVetoes, resolveDefaultRuntime, unavailableRuntimeMessage, type RuntimeDecision, type RuntimeRule } from "../lib/runtime-rules.ts";
+import { canonicalRuntimeName, loadRuntimeRules, decideRuntime, detectCurrentHost, detectSessionHost, formatRulesForDirective, matchedVetoes, readAppRuntimePolicy, resolveDefaultRuntime, unavailableRuntimeMessage, type RuntimeDecision, type RuntimeRule } from "../lib/runtime-rules.ts";
 import { dispatchCallerRefusal } from "../../_shared/lib/dispatch-caller.ts";
 import { enumerate, outputsDir, resolveScope } from "../../_shared/lib/scope.ts";
 import { paths as nirvanaPaths } from "../../_shared/lib/bun-helpers.ts";
+import { callProblems, callTerms, declaredCalls, runtimeCallsDirective } from "../lib/runtime-calls.ts";
 import { briefProblems, briefSession, briefWithRequest, parseWorkBrief, requestFile, requestWords } from "../lib/work-brief.ts";
 import { recordBriefTemplate, recordRequest, resolveActiveTemplate } from "../lib/brief-templates.ts";
 import { preflightReindex } from "../lib/preflight-index.ts";
 import { maybeSweep } from "./supervisor.ts";
 import * as runLedger from "../lib/run-ledger.ts";
-import { loadHarnessConfig } from "../lib/harness-config.ts";
+import { isLook, loadHarnessConfig, LOOKS, type Look } from "../lib/harness-config.ts";
+import { MULTI_TARGET_NODE_ID_ENV } from "../lib/gauntlet/multi-target-dispatch-adapters.ts";
 import { describeSettingSource, resolveSetting, settingsEnvForChild } from "../../_shared/lib/settings.ts";
 import { cleanModelId, RUN_MODELS_ENV, runModelsRecord } from "../../_shared/lib/system-model.ts";
 import { planRouteWithFallback, resolveDispatchPlan, runAgentX, type DispatchPlan } from "../lib/dispatch-cascade.ts";
-import { manifestSkills, planRunSkills, removeCopiesOnExit, seatSkills, skillsPolicy, toPin } from "../lib/run-skills.ts";
+import { skillWhat, type MaterializedSkill } from "../../_shared/lib/skill-catalog.ts";
+import { closeSkillsOnExit, manifestSkills, manifestWork, planRunSkills, seatSkills, skillsPolicy, toPin } from "../lib/run-skills.ts";
 import { runSquadHeadless } from "../lib/squad-exec.ts";
 import { partsToPlan } from "../lib/auto-parts-plan.ts";
 import { engineGate } from "./multi-target.ts";
 import { prepareSquadEnvs, squadRunEnv } from "../../_shared/lib/squad-env.ts";
-import { readRunSession, sessionTarget, writeWorkerSession } from "../lib/run-session.ts";
+import { readRunSession, sessionTarget, writeWorkerSession, restrictedRecord } from "../lib/run-session.ts";
+import { openPart, recordPartSession, saveSession, workFolder, WORK_NAME_RE, type PartWorker, type WorkPart } from "../lib/work-record.ts";
 import { sessionHome } from "../../_shared/lib/host-agent-driver.ts";
 import { parseSquadTarget, resolveSquadCapability } from "../lib/capability-resolver.ts";
 import { parseMessageTargetSpec } from "../lib/control-plane/agent-x-canary-queue.ts";
@@ -118,11 +123,13 @@ import { inertStandardPublication, openStandardPublication } from "../lib/run-ke
 import { freezeExecutionSnapshot } from "../lib/runtime-snapshot.ts";
 import * as runBudget from "../lib/run-budget.ts";
 import { returnHandoffLines } from "../lib/return-handoff.ts";
+import { holdHostForRun } from "../lib/host-session.ts";
 import { notifyFinish } from "../lib/finish-notice.ts";
 import { createJob, finishJob, getJob, JOB_ID_RE, JOB_WAIT_DEFAULT_S, jobStoreFile, noteJob, openJobStore, stateFromExit } from "../../_shared/lib/job-store.ts";
 import { JOB_ID_ENV, startDetachedJob } from "../lib/job-launch.ts";
 import { engineCost } from "../../_shared/lib/team-cost.ts";
 import { appendRunEvent, runEventsFromAudit, type RunActor, type RunEventType } from "../../_shared/lib/run-events.ts";
+import { currentBrief } from "../../_shared/lib/run-messages.ts";
 import { ASK_PERSON_ENV } from "../../_shared/lib/run-questions.ts";
 import { applyIntake, businessIntake, intakeFlags, squadIntake } from "../lib/intake.ts";
 import { declaresMediaNeeds, detectMediaCapabilities, mediaSection } from "../../_shared/lib/media-capabilities.ts";
@@ -168,7 +175,7 @@ export function argAll(name: string, argv: string[] = process.argv): string[] {
 // filter(!startsWith("--")) treats the "X" in "--project X" as a positional,
 // which made "--project caso-bruno" leak its value as the inline brief and
 // override --brief-file. Skip the token after each known value-flag.
-const VALUE_FLAGS = new Set(["--project", "--runtime", "--model", "--manifest", "--brief-file", "--outputs-root", "--max-budget", "--timeout", "--max-revisions", "--execution-mode", "--gauntlet-intensity", "--business", "--squad", "--run-id", "--mode", "--scope", "-s", "--continue-from", "--intake", "--skill", "--skills"]);
+const VALUE_FLAGS = new Set(["--project", "--runtime", "--model", "--manifest", "--brief-file", "--outputs-root", "--max-budget", "--timeout", "--max-revisions", "--execution-mode", "--gauntlet-intensity", "--business", "--squad", "--run-id", "--mode", "--scope", "-s", "--continue-from", "--intake", "--skill", "--skills", "--part-of", "--look"]);
 /** Flags that take no value. With VALUE_FLAGS, everything this command reads
  *  (`--scope`/`-s` is read by the scope resolver). */
 const BOOLEAN_FLAGS = new Set(["--auto", "--agent-x", "--judge-x", "--exec", "--run", "--claude-code", "--scaffold-only", "--zip", "--pdf", "--html",
@@ -614,6 +621,8 @@ function printUsage(write: (line: string) => void): void {
     "    --timeout=<min>         wall-clock ceiling for the run (default none; a hang is caught by the stall guard, exit 76)",
     "    --max-revisions=<n>     automatic revisions after a failed gate (default: quality_gate.max_revisions)",
     "    --safe                  opt in to restricted mode (limited tools + sandbox); default = full trust",
+    "    --part-of=<work>        this run is one part of a larger work: no judge here; `nrv work judge <work>` judges every part together, once, at the end",
+    "    --look=<how>            how the judge checks this delivery, over the settings: text | visual (pages are pictured) | full",
     "    --no-judge              skip the LLM judge for this run; the offline heuristic gate still runs",
     "    --strict-route          an ambiguous route FAILS instead of auto-picking the top candidate",
     "    --force-deliver         deliver even when the gate fails (delivered gate:\"fail-forced\")",
@@ -624,7 +633,7 @@ function printUsage(write: (line: string) => void): void {
     "    --skill <spec>          an Agent Skill for this run, repeatable: a catalog id, owner/repo[/path], owner/repo#name",
     "                            or a folder; a name the catalog lacks is looked up on skills.sh. Read by path, never",
     "                            installed in the runtime, which keeps the person's own tools, MCP servers and skills",
-    "    --skills=<mode>         the engine's own pick for this run: declared | fill | top:N | off (skills.select)",
+    "    --skills=<mode>         the engine's own pick for this run: auto | declared | off (skills.select)",
     "    --no-auto-skills        only the skills the request names and the target lists (same as --skills=declared)",
     "    -h, --help              this text",
     "",
@@ -669,6 +678,19 @@ function refuse(message: string): never {
   process.exit(4);
 }
 const cliArgs = process.argv.slice(2);
+// --part-of <work>: this dispatch does one part of a larger work. It gets only
+// the checks a program decides; `nrv work judge <work>` judges the whole, once.
+const partOfWork = process.argv.some(a => a === "--part-of" || a.startsWith("--part-of=")) ? arg("--part-of") ?? "" : null;
+if (partOfWork !== null && !WORK_NAME_RE.test(partOfWork)) refuse(`--part-of takes the name of the work (letters, numbers, '.', '_' and '-'), the same on each of its parts`);
+// A dispatch started inside another run is a step of that run, and is judged
+// where that run's delivery is, at its end.
+const judgedWith = partOfWork ?? (NESTED_OUTPUTS_BASE ? path.basename(path.dirname(NESTED_OUTPUTS_BASE)) : null);
+const partMeta = judgedWith ? { part_of: judgedWith } : {};
+const lookFlag = process.argv.some(a => a === "--look" || a.startsWith("--look=")) ? arg("--look") ?? "" : undefined;
+if (lookFlag !== undefined && !isLook(lookFlag)) refuse("--look takes text (the judge reads), visual (it looks at images, PDFs and pictures of pages) or full (both)");
+if (lookFlag && process.argv.includes("--no-judge")) refuse("--look asks for a judgment and --no-judge refuses one: choose one");
+if (lookFlag && partOfWork) refuse(`a part is not judged on its own: ask for it at the end, nrv work judge ${partOfWork} --look ${lookFlag}`);
+const look = lookFlag as Look | undefined;
 // Who may dispatch what, first: it is about the caller, not the input. The
 // driver refuses the spawn as well; refusing here means a worker that tries
 // gets the rule before a folder, a ledger row or a router call exists. The
@@ -725,6 +747,16 @@ if (!brief) refuse("pass an inline brief or --brief-file");
 if (briefFileText !== null && brief === briefFileText && explicitTarget?.kind !== "judge-x") {
   const problems = briefProblems(parseWorkBrief(brief));
   if (problems.length) console.error(c("yellow", `⚠ ${briefFile}: ${problems.join("; ")} (\`nrv brief check ${briefFile}\` says what the template needs)`));
+}
+// A brief that needs what its worker cannot do stops here, before a folder or an
+// agent exists: a runtime no work may call, one this machine does not have, or
+// more calls than a work may make (lib/runtime-calls.ts).
+if (explicitTarget?.kind !== "judge-x") {
+  const problems = callProblems(brief);
+  if (!problems.length && explicitTarget?.kind === "agent-x" && declaredCalls(brief)?.runtimes.length) {
+    problems.push("the generalist (--agent-x) calls no other runtime, and the brief declares `Runtime calls`: dispatch a business or a squad");
+  }
+  if (problems.length) refuse(problems.join("\n  "));
 }
 // The brief's Session line: `continue <project>` is --continue-from <project>.
 const briefSessionLine = explicitTarget?.kind === "judge-x" ? null : briefSession(brief);
@@ -809,6 +841,9 @@ if (!wantExec && !scaffoldOnly) {
 // Precedence: explicit flag (--exec=<rt> | --claude-code | --runtime given)
 // > brief mention > USE_* rule > default = the runtime the USER IS ALREADY
 // USING (session host). The LLM_CASCADE still owns resilience (quota).
+// A host app's settings (runtime-policy.json) prevail over the .env rules and
+// over execution.default_runtime: its rules, its pick and its own runtime.
+const appPolicy = readAppRuntimePolicy();
 const runtimeRules = loadRuntimeRules(resolveCascadeRoot(process.cwd()));
 const explicitRuntime: Runtime | null = (() => {
   if (execEq) return normRuntime(execEq);
@@ -845,7 +880,7 @@ const envDefault = String(defaultRuntimeSetting.value ?? "").trim();
 // hardcoded to one vendor. The choice is announced and audited below.
 const firstAvailable = (): Runtime | null =>
   (listRuntimes().map(r => r.name).find(n => runtimeAvailable(n)) ?? null);
-const hostDefault: Runtime = resolveDefaultRuntime({ detectedHost, envDefault, normalize: normRuntime, firstAvailable }).runtime;
+const { runtime: hostDefault, from: hostDefaultFrom } = resolveDefaultRuntime({ detectedHost, envDefault, normalize: normRuntime, firstAvailable, policy: appPolicy, available: runtimeAvailable });
 let runtimeDecision: RuntimeDecision = decideRuntime({
   brief, explicitRuntime, defaultRuntime: hostDefault,
   rules: runtimeRules, mode: routingMode as "agentic" | "fast",
@@ -878,7 +913,7 @@ if (runtimeDecision.unavailable) {
 // router) has to be here. Checked once, before anything exists.
 if ((wantExec || autoMode) && !runtimeAvailable(runtimeDecision.runtime)) {
   const installed = installedRuntimes();
-  refuse(`runtime '${runtimeDecision.runtime}' (${runtimeDecision.source === "default" ? (detectedHost ? "this session" : envDefault ? "execution.default_runtime" : "the default") : runtimeDecision.source}) is not installed on this machine. `
+  refuse(`runtime '${runtimeDecision.runtime}' (${runtimeDecision.source === "default" ? (hostDefaultFrom === "app" ? `${appPolicy!.app}'s settings` : detectedHost ? "this session" : envDefault ? "execution.default_runtime" : "the default") : runtimeDecision.source}) is not installed on this machine. `
     + `Installed: ${installed.length ? `${installed.join(", ")}. Install it, or pass --runtime with one of those` : "none. Install a supported runtime"} (\`nrv doctor\` shows which runtimes work).`);
 }
 
@@ -1047,6 +1082,9 @@ process.on("exit", (code) => {
   try { job = jobRecord ? getJob(jobRecord.db, jobRecord.id) : null; } catch { /* the events still say how it ended */ }
   runEvent("run.finished", { state: job?.state ?? stateFromExit(code ?? 0), exit_code: code ?? 0, cost_usd: job?.cost_usd ?? null });
 });
+// What the run opens on this computer (Docker Desktop, containers) is closed when
+// the last run that overlaps it ends; after the job is recorded as finished.
+if (wantExec && !scaffoldOnly) holdHostForRun();
 
 // Say where the work will land before any of it does. Outside a project that
 // is the engine's store, and the line names the command that makes one.
@@ -1059,7 +1097,12 @@ console.log(c("dim", DECLARED_PROJECT_ROOT
 // run on balanced had spent five correction rounds.
 {
   const profile = String(resolveSetting("execution.profile").value || "none");
-  const effort = String(resolveSetting("execution.effort").value || "the runtime's own");
+  // Set (the run, execution.effort, the economy profile), else the calling
+  // session's own on its runtime, else the CLI's own configuration.
+  const caller = detectCurrentHost();
+  const inherited = caller ? inheritedEffort(caller) : null;
+  const effort = String(resolveSetting("execution.effort").value || "")
+    || (inherited ? `${inherited} on ${caller}, the calling session's; the runtime's own elsewhere` : "the runtime's own");
   const rounds = Number(resolveSetting("quality_gate.max_revisions").value);
   const visual = resolveSetting("execution.visual_checks").value ? "on" : "off";
   console.log(c("dim", `  profile: ${profile} · effort: ${effort} · gate corrections: ${rounds}${rounds > 0 ? ` (+${SERIOUS_EXTRA_ROUNDS} for serious findings)` : ""} · visual checks: ${visual}`));
@@ -1147,6 +1190,12 @@ const harnessConfig = loadHarnessConfig();
 // --no-judge: this run keeps only the offline heuristic gate, whatever the
 // config says. `quality_gate.judge_enabled: false` does the same for good.
 if (process.argv.includes("--no-judge")) harnessConfig.quality_gate.judge_enabled = "false";
+// --look: how the person asked for this delivery to be judged. Asked for, it is
+// judged, even with the checking turned off in the settings.
+if (look) {
+  harnessConfig.quality_gate.judge_enabled = LOOKS[look];
+  if (harnessConfig.delivery) harnessConfig.delivery.check = true;
+}
 // Revision budget: the flag wins, otherwise the config key that until now had
 // no reader (quality_gate.max_revisions) — a hardcoded 2 here made the setting
 // a lie for anyone who edited config.yaml.
@@ -1236,11 +1285,15 @@ function runBudgetExhausted(): boolean {
 
 // ── the runtime decided above, announced and audited ───────────────────────
 // The choice was made before any side effect; from here on it is said out loud.
-if (!detectedHost) {
-  const how = envDefault ? `execution.default_runtime=${hostDefault} (${describeSettingSource(defaultRuntimeSetting)})` : `first available on PATH: ${hostDefault}`;
+if (hostDefaultFrom === "app" && runtimeDecision.source === "default") {
+  const why = appPolicy!.mode === "best" ? "the best model" : appPolicy!.mode === "cheapest" ? "the cheapest model" : "work that comes from no session";
+  console.log(c("lime", "▶") + c("bold", ` Runtime from ${appPolicy!.app}'s settings`) + c("dim", ` → ${hostDefault} (${why})`));
+  emit("x_runtime_app_policy", { project_id: projectId || null, app: appPolicy!.app, mode: appPolicy!.mode, runtime: hostDefault, session_host: detectedHost });
+} else if (!detectedHost) {
+  const how = envDefault && !appPolicy ? `execution.default_runtime=${hostDefault} (${describeSettingSource(defaultRuntimeSetting)})` : `first available on PATH: ${hostDefault}`;
   console.error(c("yellow", "⚠") + ` host runtime not identified — using ${how}.`
     + " Pin it with NIRVANA_DEFAULT_RUNTIME in .env, nrv config set execution.default_runtime <runtime>, --runtime, or by naming it in the brief.");
-  emit("x_host_runtime_undetected", { used: hostDefault, from: envDefault ? defaultRuntimeSetting.source : "path-scan", cwd: process.cwd() });
+  emit("x_host_runtime_undetected", { used: hostDefault, from: envDefault && !appPolicy ? defaultRuntimeSetting.source : "path-scan", cwd: process.cwd() });
 }
 if (runtimeDecision.source === "brief") {
   console.log(c("lime", "▶") + c("bold", ` Runtime named in the brief: "${runtimeDecision.mention}"`) + c("dim", ` → ${runtimeDecision.runtime}`));
@@ -1266,7 +1319,7 @@ if (runtimeDecision.source === "brief") {
     vetoes: runtimeDecision.vetoes, runtime: runtimeDecision.runtime, source: runtimeDecision.source,
   });
 } else if (runtimeRules.length && runtimeDecision.source === "default" && !explicitRuntime) {
-  console.log(c("dim", `  USE_* rules present, none matched this brief — staying on the default (${runtimeDecision.runtime})`));
+  console.log(c("dim", `  ${appPolicy ? `${appPolicy.app}'s rules` : "USE_* rules"} present, none matched this brief — staying on the default (${runtimeDecision.runtime})`));
 }
 if (runtimeAutoPick) {
   console.log(c("lime", "▶") + c("bold", ` Runtime picked by the decision model: ${runtimeAutoPick.runtime}`) + c("dim", ` (${runtimeAutoPick.provider}, confidence ${runtimeAutoPick.confidence.toFixed(2)}; session host is ${runtimeAutoHost})`));
@@ -1286,14 +1339,24 @@ if (runtimeAutoRequested) {
 // there is none), so a worker can hand one a part of the work with `nrv bot ask`,
 // and the outside services the app that started this work lends it ("" when it
 // lends none), which a worker uses with `nrv service`.
-const rulesDirective = formatRulesForDirective(runtimeRules) + openBotSpecialistsDirective() + await hostServicesDirective() + askPersonDirective();
+// The browser and the computer every worker has (agent-tools.ts): each run's browser commands go to a
+// session of its own, which a dispatch inside it keeps.
+if (!process.env.PLAYWRIGHT_CLI_SESSION) process.env.PLAYWRIGHT_CLI_SESSION = `nrv-${projectId || "run"}-${Date.now().toString(36)}`;
+const rulesDirective = formatRulesForDirective(runtimeRules) + openBotSpecialistsDirective() + await hostServicesDirective() + askPersonDirective()
+  + agentToolsDirective({ browser: resolveSetting("tools.browser").value === true, computer: resolveSetting("tools.computer").value === true });
+// The work's quota of calls to other runtimes, read from the brief as the person
+// declared it. It opens once the run has a folder, where its worker is told of
+// it; every correction of the delivery is told too.
+const workCalls = callTerms(brief!, runtimeDecision.runtime);
+let callsDirective = "";
 
 /**
  * The Agent Skills of this dispatch (0.19.23): the ones `--skill` names, the ones the target lists, and the engine's
  * own pick by `skills.select` (or `--skills`, or `--no-auto-skills`). They are copied outside the project and outside
  * every runtime, read by path, and recorded in the audit; "" when the run has none.
  */
-async function runSkillsDirective(projectId: string, declared: string[], runtime: string, projectRoot: string | undefined): Promise<string> {
+let workSkills: MaterializedSkill[] = [];   // what this run's worker follows; its reviewer is told
+async function runSkillsDirective(projectId: string, declared: string[], worker: string, runtime: string, projectRoot: string | undefined): Promise<string> {
   let policy;
   try {
     policy = skillsPolicy(process.argv.includes("--no-auto-skills") ? "declared" : arg("--skills") ?? null, projectRoot);
@@ -1302,11 +1365,12 @@ async function runSkillsDirective(projectId: string, declared: string[], runtime
     policy = skillsPolicy(null, projectRoot);
   }
   const plan = await planRunSkills({
-    projectId, brief: brief ?? "", requested: argAll("--skill"), declared, policy, runtime: runtime as never,
+    projectId, brief: brief ?? "", worker, requested: argAll("--skill"), declared, policy, runtime: runtime as never,
     cwd: projectRoot, maxBudgetUsd: effectiveBudgetUsd(),
   });
   if (!plan.skills.length && !plan.notes.length && !plan.considered.length) return "";
-  removeCopiesOnExit(projectId);
+  workSkills = plan.skills;
+  closeSkillsOnExit(projectId, plan.skills, used => emit("x_run_skills_used", { trace_id: projectId, project_id: projectId, ...used }));
   emit("x_run_skills", {
     trace_id: projectId, project_id: projectId, select: policy.select, source: policy.source, trust: policy.trust,
     skills: plan.skills.map(toPin), considered: plan.considered, left_out: plan.considered.filter(k => !k.loaded),
@@ -1683,7 +1747,7 @@ if (pendingCascade?.kind !== "judge-x" && pendingCascade?.kind !== "agent-x") {
   }
   const needsMedia = bizTargetDir ? declaresMediaNeeds("business", bizTargetDir) : squadTargets.some((t) => declaresMediaNeeds("squad", t.dir));
   if (needsMedia && !/^##\s+Media available\s*$/im.test(brief!)) {
-    brief = `${brief!.trimEnd()}\n\n${mediaSection(detectMediaCapabilities({ cwd: PROJECT_ROOT }))}\n`;
+    brief = `${brief!.trimEnd()}\n\n${mediaSection(detectMediaCapabilities({ cwd: PROJECT_ROOT }), { runtime: runtimeDecision.runtime, callable: workCalls.calls ? workCalls.runtimes : [] })}\n`;
   }
 }
 
@@ -1916,6 +1980,8 @@ interface DeliverOpts {
   acceptancePromisesPaths?: boolean;
   afterGate?: Parameters<typeof runDelivery>[0]["afterGate"];
   onSession?: (sid: string) => void;
+  /** A route of several squads: who made what (DeliveryArgs.workers). */
+  workers?: DeliveryArgs["workers"];
   /** Blocking criteria the solo review left unconfirmed: serious for the gate. */
   reviewBlockingMissed?: string[];
   /** The squad environment the producer ran with (squad-env.ts squadRunEnv):
@@ -1923,9 +1989,28 @@ interface DeliverOpts {
   env?: Record<string, string>;
 }
 
+/** This run as a part of a larger work (`--part-of`): noted before its worker
+ *  starts, so the work knows it is being done. Null for a run of its own, and
+ *  for a dispatch nested in another run, which is judged inside that run. */
+let workPart: WorkPart | null = null;
+function openWorkPart(p: { pid: string; oroot: string; projectRoot: string; workers: Array<Omit<PartWorker, "session_file">> }): void {
+  if (!partOfWork) return;
+  workPart = openPart(workFolder(partOfWork, DECLARED_PROJECT_ROOT), { project: p.pid, run_id: ledgerRunId, outputs_root: p.oroot, project_root: p.projectRoot,
+    workers: p.workers.map(w => ({ ...w, session_file: null })), brief: briefWithRequest(brief!, { baseDirs: [p.projectRoot] }), node: process.env[MULTI_TARGET_NODE_ID_ENV] ?? null });
+}
+/** Keeps a worker's session where `nrv revise` finds it and, in a part, where the judgment of the work does. */
+function keepSession(session: { file: string; data: Record<string, unknown> }, worker = 0): void {
+  if (workPart) recordPartSession(partOfWork!, workFolder(partOfWork!, DECLARED_PROJECT_ROOT), workPart.id, worker, session);
+  else saveSession(session.file, session.data);
+}
+
 function deliveryArgs(opts: DeliverOpts): DeliveryArgs {
   return {
-    brief: brief!,
+    ...(judgedWith ? { partOf: judgedWith } : {}),
+    ...(opts.workers && opts.workers.length > 1 ? { workers: opts.workers } : {}),
+    // The brief the person rewrote while the work ran (`nrv job tell --brief-file`),
+    // when they did: the delivery is judged by what "done" means now.
+    brief: currentBrief(runEventsFolder, brief!),
     outputsRoot: opts.oroot,
     manifest: opts.withManifest ? (manifest ?? null) : null,
     pid: opts.pid,
@@ -1946,7 +2031,7 @@ function deliveryArgs(opts: DeliverOpts): DeliveryArgs {
     // `squad` (squad-exec), `agent-x` (runAgentX) or `solo`, the one agent that
     // is the whole business (business-solo.ts).
     producerRole: opts.targetKind === "business" ? "solo" as const : opts.targetKind,
-    rulesDirective,
+    rulesDirective: rulesDirective + callsDirective,
     forceDeliver,
     config: harnessConfig,
     ledger: ledgerRunId ? { handle: ledgerHandle!, runId: ledgerRunId } : null,
@@ -2016,7 +2101,9 @@ function printDeliverySummary(res: DeliveryResult, pid: string, oroot: string, z
     console.log(c("yellow", `⏸ Waiting on quota (exit ${res.exitCode}): ${res.quotaWait.step === "judge" ? "the judge" : res.quotaWait.step === "correction" ? "a correction" : "the worker"} met a spent quota (${res.quotaWait.hint}). Nothing was judged as final and nothing was delivered.`));
     console.log(c("dim", `  Resets: ${Number.isFinite(at.getTime()) ? at.toLocaleString() : res.quotaWait.resetAt}${res.quotaWait.named ? "" : " (estimated: the runtime named no time)"}. The supervisor resumes the run at or after it; the files stay on disk.`));
   } else if (status.state === "delivered") {
-    console.log(c("green", "✓ Autopilot complete: delivered."));
+    console.log(c("green", judgedWith && res.gateOutcome === "skipped"
+      ? `✓ Part ready: the automatic checks pass. Not judged: ${judgedWith} is judged once, whole.`
+      : `✓ Autopilot complete: delivered${res.gateOutcome === "skipped" ? ", not checked (delivery.check is off)" : ""}.`));
   } else if (status.state === "delivered_with_reservations") {
     console.log(c("yellow", `⚠ Delivered with reservations${res.gateOutcome === "not_assessed" ? " (the judge could not assess every file: not approved)" : ""}: ${status.reservations ?? "see _SUMMARY.md"}`));
   } else if (status.state === "withheld") {
@@ -2033,7 +2120,7 @@ function printDeliverySummary(res: DeliveryResult, pid: string, oroot: string, z
   console.log(c("dim", `  Status:       ${path.join(oroot, "_STATUS.json")}`));
   if (zipPath) console.log(c("dim", `  Zip:          ${zipPath}`));
   const finalState = res.stopped ? "stopped" : res.quotaWait ? "quota_wait" : status.state;
-  for (const line of returnHandoffLines(oroot, finalState, pid)) console.log(line);
+  for (const line of returnHandoffLines(oroot, finalState, pid, partOfWork)) console.log(line);
   notifyFinish(pid, finalState.replace(/_/g, " "), oroot, res.gateOutcome);
   console.log("");
   console.log(c("cyan", "  Ask for changes (keeps the session):"));
@@ -2134,11 +2221,6 @@ if (pendingCascade?.kind === "squad-only") {
     printScaffoldNextStep(pid, `The brief is at ${path.join(scaffoldRoot, "brief.md")}.`);
     process.exit(3);
   }
-  if (wantExec) {
-    // One set of skills for the run: the ones each squad of the route lists, then the engine's pick.
-    const skillsText = await runSkillsDirective(pid, squads.flatMap(sq => manifestSkills(squadCapabilityRecord(sq, "").squadDir, "squad.yaml")), rt, projectRoot);
-    if (skillsText) for (const sq of squads) squadRules.set(sq, (squadRules.get(sq) ?? rulesDirective) + skillsText);
-  }
 
   const oroot = outputsRoot || path.join(scaffoldRoot, "deliverables");
   setRunBudgetRoot(oroot);
@@ -2154,6 +2236,13 @@ if (pendingCascade?.kind === "squad-only") {
     audit: emit, auditContext: { trace_id: pid, project_id: pid },
   }).capabilityId;
   const capabilityById = new Map(squads.map(sq => [sq, capabilityFor(sq)]));
+  if (wantExec) {
+    // One set of skills for the run: the ones each squad of the route lists, then the engine's pick.
+    const skillsText = await runSkillsDirective(pid, squads.flatMap(sq => manifestSkills(squadCapabilityRecord(sq, "").squadDir, "squad.yaml")),
+      squads.map(sq => manifestWork(squadCapabilityRecord(sq, "").squadDir, "squad.yaml", capabilityById.get(sq))).filter(Boolean).join("\n"), rt, projectRoot);
+    callsDirective = runtimeCallsDirective({ folder: runFolderOf(projDir, projectRoot), project: pid, role: "squad", target: squads.join(","), runtime: rt, terms: workCalls });
+    if (skillsText || callsDirective) for (const sq of squads) squadRules.set(sq, (squadRules.get(sq) ?? rulesDirective) + callsDirective + skillsText);
+  }
   // Each squad of the route runs in its own environment (squad-env.ts),
   // prepared here, on demand: milliseconds when nothing changed, an install
   // when its declared packages did. A failure is printed and handed to that
@@ -2194,7 +2283,7 @@ if (pendingCascade?.kind === "squad-only") {
       supersedePriorRuns(canonicalRunId);
       const candidate = runSquadHeadless({ squadSlug: squad, brief: candidateBrief, projectId: pid, projectDir: projDir, projectRoot,
         outputsDir: candidateRoot, runtime: rt, capabilityId, envProblems: squadEnvProblems.get(squad), suggestedClones: autoSuggestedClones,
-        maxBudgetUsd: budget.candidateBudgetUsd, timeoutMs: timeoutMin ? parseInt(timeoutMin, 10) * 60 * 1000 : undefined,
+        maxBudgetUsd: budget.candidateBudgetUsd, timeoutMs: timeoutMin ? parseInt(timeoutMin, 10) * 60 * 1000 : undefined, yolo,
         rulesDirective: (squadRules.get(squad) ?? rulesDirective) + programChecksDirective(squadChecks, candidateRoot), autonomousDirective: AUTONOMOUS_DIRECTIVE, runWithCascadeImpl: pinnedCascade,
         ledger: { runId: canonicalRunId, watchDir: candidateRoot } });
       if (candidate.sessionId) runLedger.recordSession(legacy, canonicalRunId, candidate.sessionId);
@@ -2202,6 +2291,7 @@ if (pendingCascade?.kind === "squad-only") {
       return { ok: candidate.ok, sessionId: candidate.sessionId, costUsd: candidate.costUsd, error: candidate.error };
     };
     const executionSnapshot = frozenExecutionSnapshot(pid, rt, "squad");
+    openWorkPart({ pid, oroot, projectRoot, workers: [{ kind: "squad", slug: squad, dir: oroot }] });
     try {
       const result = runAgentXGauntlet({
         kernel, legacy: createHarnessLegacyAdapter({ ledger: legacy, auditCwd: projectRoot }), producerTarget,
@@ -2212,8 +2302,8 @@ if (pendingCascade?.kind === "squad-only") {
         reviseCandidate: request => produce(request.candidateRoot, writeRevisionBrief(brief, request).text),
         evaluator,
         finalGate({ sessionId }) {
-          writeWorkerSession({ projectId: pid, kind: "squad", slug: squad, runtime: (sessionId && sessionRuntimes.get(sessionId)) || rt,
-            sessionId, projectDir: projDir, projectRoot, outputsRoot: oroot, workspace: runFolderOf(projDir, projectRoot) });
+          keepSession(writeWorkerSession({ projectId: pid, kind: "squad", slug: squad, runtime: (sessionId && sessionRuntimes.get(sessionId)) || rt,
+            sessionId, projectDir: projDir, projectRoot, outputsRoot: oroot, workspace: runFolderOf(projDir, projectRoot) }));
           finalDelivery = runDelivery({ ...deliveryArgs({ pid, slugOrNull: null, targetKind: "squad", rt, oroot,
             projDir, projectRoot, sessionId, withManifest: false, produces: squadProduces, env: squadRunVars }), ledger: null, maxRevisions: 0 });
           return { exitCode: finalDelivery.exitCode, gateOutcome: finalDelivery.gateOutcome };
@@ -2243,10 +2333,11 @@ if (pendingCascade?.kind === "squad-only") {
       runtime: rt,
       meta: { ...dispatcherMeta(), project_dir: projDir, project_root: projectRoot, scaffold_root: scaffoldRoot,
         brief_path: path.join(scaffoldRoot, "brief.md"), outputs_root: oroot, mode: "squad-only",
-        runtime_source: runtimeDecision.source, dispatch_role: "squad" },
+        runtime_source: runtimeDecision.source, dispatch_role: "squad", ...partMeta },
     });
     ledgerRunId = row.run_id;
   });
+  openWorkPart({ pid, oroot, projectRoot, workers: squads.map(sq => ({ kind: "squad" as const, slug: sq, dir: squads.length > 1 ? path.join(oroot, sq) : oroot })) });
   // No childPid here: the heartbeat sidecar (spawned inside runHeadless, once
   // the runner below actually calls spawnSync) discovers the real CLI child
   // and records it — see run-ledger.ts recordChildPid. Writing process.pid
@@ -2264,6 +2355,8 @@ if (pendingCascade?.kind === "squad-only") {
   // that squad's own conversation, on the runtime that finished it.
   let lastSquadSession: ReturnType<typeof writeWorkerSession> | null = null;
   let lastRuntime: Runtime = rt;
+  // Who made what: a correction goes to the squad whose file has the problem.
+  const squadWorkers: NonNullable<DeliveryArgs["workers"]> = [];
   if (squads.length) runEvent("phase.started", { phase: "work" });
   for (const sq of squads) {
     const outDir = squads.length > 1 ? path.join(oroot, sq) : oroot;
@@ -2274,6 +2367,7 @@ if (pendingCascade?.kind === "squad-only") {
       capabilityId: capabilityById.get(sq), envProblems: squadEnvProblems.get(sq), suggestedClones: autoSuggestedClones,
       maxBudgetUsd: effectiveBudgetUsd(),
       timeoutMs: timeoutMin ? parseInt(timeoutMin, 10) * 60 * 1000 : undefined,
+      yolo,
       rulesDirective: (squadRules.get(sq) ?? rulesDirective) + programChecksDirective(checksOf(sq).map(c => ({ ...c, dir: undefined })), outDir), autonomousDirective: AUTONOMOUS_DIRECTIVE, runWithCascadeImpl: pinnedCascade,
       ...(ledgerRunId ? { ledger: { runId: ledgerRunId, watchDir: outDir } } : {}),
     });
@@ -2283,6 +2377,10 @@ if (pendingCascade?.kind === "squad-only") {
       workspace: runFolderOf(projDir, projectRoot) });
     // The delivery's corrections resume the last session, on its own runtime.
     if (r.sessionId) { lastRuntime = r.finalRuntime; lastSquadSession = written; }
+    const worker = squads.indexOf(sq);
+    keepSession(written, worker);
+    squadWorkers.push({ dir: outDir, label: sq, sessionId: r.sessionId, runtime: r.finalRuntime,
+      onSession: (sid) => { written.data.session_id = sid; keepSession(written, worker); } });
     if (!r.ok) {
       // Stop the route, but do NOT abandon what is already on disk — the
       // delivery pipeline below decides (see deliverAfterRuntimeError).
@@ -2305,8 +2403,9 @@ if (pendingCascade?.kind === "squad-only") {
     onSession: (sid: string) => {
       if (!lastSquadSession) return;
       lastSquadSession.data.session_id = sid;
-      fs.writeFileSync(lastSquadSession.file, JSON.stringify(lastSquadSession.data, null, 2));
+      saveSession(lastSquadSession.file, lastSquadSession.data);
     },
+    workers: squadWorkers,
   };
   publication.verify();
   if (squadError) {
@@ -2421,7 +2520,7 @@ if (pendingCascade?.kind === "agent-x") {
     process.exit(3);
   }
   // The generalist has no specialist behind it: here the engine's own pick matters most.
-  const skillsText = wantExec ? await runSkillsDirective(pid, [], rt, PROJECT_ROOT) : "";
+  const skillsText = wantExec ? await runSkillsDirective(pid, [], "", rt, PROJECT_ROOT) : "";
 
   const oroot = outputsRoot || path.join(scaffoldRoot, "deliverables");
   setRunBudgetRoot(oroot);
@@ -2456,6 +2555,7 @@ if (pendingCascade?.kind === "agent-x") {
         error: candidate.error || candidate.stderr || undefined };
     };
     const executionSnapshot = frozenExecutionSnapshot(pid, rt, "agent-x");
+    openWorkPart({ pid, oroot, projectRoot: PROJECT_ROOT, workers: [{ kind: "agent-x", slug: "agent-x", dir: oroot }] });
     try {
       const result = runAgentXGauntlet({
         kernel, legacy: createHarnessLegacyAdapter({ ledger: legacy, auditCwd: PROJECT_ROOT }),
@@ -2469,8 +2569,8 @@ if (pendingCascade?.kind === "agent-x") {
         },
         evaluator,
         finalGate({ sessionId }) {
-          writeWorkerSession({ projectId: pid, kind: "agent-x", slug: "agent-x", runtime: (sessionId && sessionRuntimes.get(sessionId)) || rt,
-            sessionId, projectDir: projDir, projectRoot: PROJECT_ROOT, outputsRoot: oroot, workspace: runFolderOf(projDir, PROJECT_ROOT) });
+          keepSession(writeWorkerSession({ projectId: pid, kind: "agent-x", slug: "agent-x", runtime: (sessionId && sessionRuntimes.get(sessionId)) || rt,
+            sessionId, projectDir: projDir, projectRoot: PROJECT_ROOT, outputsRoot: oroot, workspace: runFolderOf(projDir, PROJECT_ROOT) }));
           finalDelivery = runDelivery({ ...deliveryArgs({ pid, slugOrNull: null, targetKind: "agent-x", rt, oroot,
             projDir, projectRoot: PROJECT_ROOT, sessionId, withManifest: false }), ledger: null, maxRevisions: 0 });
           return { exitCode: finalDelivery.exitCode, gateOutcome: finalDelivery.gateOutcome };
@@ -2499,10 +2599,11 @@ if (pendingCascade?.kind === "agent-x") {
       runtime: rt,
       meta: { ...dispatcherMeta(), project_dir: projDir, project_root: PROJECT_ROOT, scaffold_root: scaffoldRoot,
         brief_path: briefPath, outputs_root: oroot, mode: "agent-x",
-        runtime_source: runtimeDecision.source, dispatch_role: "agent-x" },
+        runtime_source: runtimeDecision.source, dispatch_role: "agent-x", ...partMeta },
     });
     ledgerRunId = row.run_id;
   });
+  openWorkPart({ pid, oroot, projectRoot: PROJECT_ROOT, workers: [{ kind: "agent-x", slug: "agent-x", dir: oroot }] });
   // No childPid here: the heartbeat sidecar (spawned inside runHeadless, once
   // the runner below actually calls spawnSync) discovers the real CLI child
   // and records it — see run-ledger.ts recordChildPid. Writing process.pid
@@ -2530,12 +2631,13 @@ if (pendingCascade?.kind === "agent-x") {
   // conversation, on the runtime that finished it.
   const agentXSession = writeWorkerSession({ projectId: pid, kind: "agent-x", slug: "agent-x", runtime: r.finalRuntime,
     sessionId: r.sessionId, projectDir: projDir, projectRoot: PROJECT_ROOT, outputsRoot: oroot, workspace: runFolderOf(projDir, PROJECT_ROOT) });
+  keepSession(agentXSession);
   const agentXDeliverOpts = {
     pid, slugOrNull: null, targetKind: "agent-x" as const, rt: r.finalRuntime, oroot,
     projDir, projectRoot: PROJECT_ROOT, sessionId: r.sessionId, withManifest: false,
     onSession: (sid: string) => {
       agentXSession.data.session_id = sid;
-      fs.writeFileSync(agentXSession.file, JSON.stringify(agentXSession.data, null, 2));
+      saveSession(agentXSession.file, agentXSession.data);
     },
   };
   publication.verify();
@@ -2657,9 +2759,10 @@ writeRunChecks(projDir, businessChecks);
 let squadEnvProblems: Record<string, string[]> = {};
 // What kept failing this business's gate in its recent runs goes to its worker
 // up front ("" until the audit shows a pattern).
-const workerRulesDirective = rulesDirective + await recurringFindingsDirective("business", slug, { cwd: projectRoot })
+if (wantExec && !scaffoldOnly) callsDirective = runtimeCallsDirective({ folder: runWorkspace, project: pid, role: "solo", target: slug, runtime: runtimeDecision.runtime, terms: workCalls });
+const workerRulesDirective = rulesDirective + callsDirective + await recurringFindingsDirective("business", slug, { cwd: projectRoot })
   // The skills the business and its seats list, then the engine's pick.
-  + (wantExec && !scaffoldOnly ? await runSkillsDirective(pid, [...manifestSkills(bizDir, "business.yaml"), ...seatSkills(bizDir)], runtimeDecision.runtime, projectRoot) : "");
+  + (wantExec && !scaffoldOnly ? await runSkillsDirective(pid, [...manifestSkills(bizDir, "business.yaml"), ...seatSkills(bizDir)], manifestWork(bizDir, "business.yaml"), runtimeDecision.runtime, projectRoot) : "");
 /** The solo worker's inputs for one outputs root; the run, the scaffold and the gauntlet producer share them. */
 const soloArgs = (oroot: string, briefFileForRun?: string) => ({
   slug, bizDir, brief, ...(briefFileForRun ? { briefFile: briefFileForRun } : {}),
@@ -2699,7 +2802,7 @@ if (wantExec && !businessCanaryDecision.enabled) {
         project_dir: projDir, project_root: projectRoot, scaffold_root: scaffoldRoot,
         outputs_root: execOutputsRoot ?? null,
         prompt_path: path.join(projDir, "solo-prompt.md"), brief_path: workerBriefFile ?? path.join(projDir, "brief.md"),
-        mode: "solo", runtime_source: runtimeDecision.source, dispatch_role: "solo",
+        mode: "solo", runtime_source: runtimeDecision.source, dispatch_role: "solo", ...partMeta,
       },
     });
     ledgerRunId = row.run_id;
@@ -2779,6 +2882,7 @@ if (wantExec) {
         error: candidate.error || candidate.stderr || undefined };
     };
     const executionSnapshot = frozenExecutionSnapshot(pid, rt, "business");
+    openWorkPart({ pid, oroot, projectRoot, workers: [{ kind: "business", slug, dir: oroot }] });
     const attempt = {
       markProductionStarted() {},
       run() {
@@ -2798,8 +2902,8 @@ if (wantExec) {
             const sessionData: Record<string, any> = { project_id: pid, business_slug: slug, runtime: rt,
               session_id: sessionId, project_dir: projDir, project_root: projectRoot, outputs_root: oroot,
               workspace: sessionHome(sessionId) ?? runWorkspace ?? null,
-              zip_path: null, created_at: new Date().toISOString(), manifest: manifest ?? null, run_models: runModelsRecord() };
-            fs.writeFileSync(sessionFile, JSON.stringify(sessionData, null, 2));
+              zip_path: null, created_at: new Date().toISOString(), manifest: manifest ?? null, run_models: runModelsRecord(), ...restrictedRecord() };
+            keepSession({ file: sessionFile, data: sessionData });
             const afterGate = () => runBusinessPostGate({ projectId: pid, businessSlug: slug, runtime: rt,
               projectDir: projDir, projectRoot, outputsRoot: oroot, skillsRoot: SKILLS,
               sessionFile, sessionData, rulesDirective, maxBudgetUsd: budget.candidateBudgetUsd,
@@ -2837,7 +2941,7 @@ if (wantExec) {
         const row = runLedger.openRun(ledgerHandle, { traceId: pid, projectId: pid, targetSlug: slug, targetKind: "business",
           runtime: rt, meta: { ...dispatcherMeta(), project_dir: projDir, project_root: projectRoot, scaffold_root: scaffoldRoot,
             outputs_root: oroot, prompt_path: outputPath, brief_path: workerBriefFile ?? tmpBriefFile, mode: "single",
-            runtime_source: runtimeDecision.source, dispatch_role: "solo" } });
+            runtime_source: runtimeDecision.source, dispatch_role: "solo", ...partMeta } });
         ledgerRunId = row.run_id;
       });
     } catch (error) {
@@ -2860,6 +2964,7 @@ if (wantExec) {
     process.exit(1);
   }
   supersedePriorRuns(ledgerRunId ?? publication.runId);
+  openWorkPart({ pid, oroot, projectRoot, workers: [{ kind: "business", slug, dir: oroot }] });
   // No childPid here: the heartbeat sidecar (spawned inside runHeadless, once
   // the runner below actually calls spawnSync) discovers the real CLI child
   // and records it — see run-ledger.ts recordChildPid. Writing process.pid
@@ -2901,14 +3006,15 @@ if (wantExec) {
     // delivery, corrections in the worker's own session, then the normal
     // delivery pipeline below (verify → gate → deliver) as for any run.
     const review = runSoloReviewStage({
-      maxBudgetUsd: effectiveBudgetUsd(), rulesDirective,
+      maxBudgetUsd: effectiveBudgetUsd(), rulesDirective: rulesDirective + callsDirective, skills: workSkills.map(s => ({ id: s.id, what: skillWhat(s.path) })),
       ...(ledgerRunId ? { ledger: { runId: ledgerRunId, watchDir: oroot } } : {}),
       business: slug, bizDir, briefFile: sr.briefFile, outputsRoot: oroot, projectRoot,
       worker: { runtime: sr.finalRuntime, sessionId: sr.sessionId, launch: sr.launch },
       policy: resolveSetting("review.policy").value as ReviewPolicy,
       runtimePref: resolveSetting("review.runtime").value as "other" | "same",
       maxRounds: Number(resolveSetting("review.max_rounds").value),
-      userAsked: reviewAsked, userDeclined: reviewDeclined, yolo,
+      // delivery.check off, or a part of a larger work: no review either, unless this run asks for one (--review).
+      userAsked: reviewAsked, userDeclined: reviewDeclined || ((harnessConfig.delivery?.check === false || !!judgedWith) && !reviewAsked), yolo,
       timeoutMs: timeoutMin ? parseInt(timeoutMin, 10) * 60 * 1000 : undefined,
       emit: (event, payload) => emit(event, { trace_id: pid, project_id: pid, ...payload }),
       log: message => console.log(c("dim", message)),
@@ -2933,8 +3039,9 @@ if (wantExec) {
     manifest: manifest ?? null,
     // The model the run was started with, so a revision continues on it.
     run_models: runModelsRecord(),
+    ...restrictedRecord(),
   };
-  fs.writeFileSync(sessionFile, JSON.stringify(sessionData, null, 2));
+  keepSession({ file: sessionFile, data: sessionData });
   // Session id into the ledger so the supervisor can resume this conversation.
   if (ledgerRunId) ledgerTry(() => runLedger.recordSession(ledgerHandle!, ledgerRunId!, res.sessionId ?? null));
 
@@ -2982,7 +3089,7 @@ if (wantExec) {
     onSession: (sid: string) => {
       res.sessionId = sid;
       sessionData.session_id = sid;
-      fs.writeFileSync(sessionFile, JSON.stringify(sessionData, null, 2));
+      saveSession(sessionFile, sessionData);
     },
   };
   let delivery: DeliveryResult;

@@ -27,13 +27,15 @@ import * as os from "node:os";
 import { execSync, spawnSync } from "node:child_process";
 import { paths as nrvPaths } from "../../_shared/lib/bun-helpers.ts";
 import { resolveScope, enumerate } from "../../_shared/lib/scope.ts";
-import { cloneRegistryPath } from "../../_shared/lib/clone-resolver.ts";
+import { cloneRegistryPath, globalCloneRegistryPath } from "../../_shared/lib/clone-resolver.ts";
 import { RUNTIME_TARGETS, RUNTIME_SKILL_DIRS, PROJECT_CONTRACT_FILES, RUNTIME_ENTRIES, SKILLS as SKILL_NAMES } from "../../_shared/lib/runtime-dirs.ts";
 import { classifyRuntimeEntry, foreignProvider } from "../../_shared/lib/runtime-install.ts";
-import { listRuntimes, whichSync } from "../../_shared/lib/host-agent-driver.ts";
-import { resolveRunRuntime } from "../lib/runtime-rules.ts";
+import { inheritedEffort, listRuntimes, whichSync } from "../../_shared/lib/host-agent-driver.ts";
+import { detectCurrentHost, resolveRunRuntime } from "../lib/runtime-rules.ts";
 import { resolvePinnedEffort, resolveSystemModel } from "../../_shared/lib/system-model.ts";
 import { classifySkillsLitter } from "../lib/skills-litter.ts";
+import { readRecord as readJudgeRecord } from "../lib/judge-check.ts";
+import { AGENT_TOOLS, toolEntry, toolVersion } from "../../_shared/lib/agent-tools.ts";
 import { openclawAgentsOnProjects } from "../../_shared/lib/openclaw.ts";
 import { detectOrca, orcaHooksStatus, orcaHostActive, orcaJson, orcaStatus, resolveOrcaExecutable } from "../../_shared/lib/orca.ts";
 import { botUsesNirvana, orcaAutoSetup } from "../../_shared/lib/orca-bots.ts";
@@ -165,6 +167,7 @@ add(
 {
   const choice = resolveRunRuntime({ projectRoot: process.cwd() });
   const how = {
+    app: `${choice.policy?.app ?? "the host app"}'s settings`,
     host: "the session you are in",
     env: "execution.default_runtime",
     "path-scan": "first installed (no session marker, no setting)",
@@ -175,7 +178,9 @@ add(
     "runtime: session",
     choice.defaultFrom === "fallback" ? "WARN" : "PASS",
     `dispatch defaults to ${choice.runtime} — ${how}. Green here: ${green}.`
-    + " Name another with --runtime, a USE_* rule or the brief; one that is not green is refused, never substituted.",
+    + (choice.policy
+      ? ` ${choice.policy.app}'s settings decide the runtime (${choice.policy.mode}${choice.policy.rules.length ? `, ${choice.policy.rules.length} rule(s)` : ""}; ${choice.policy.file}): the .env USE_* rules and execution.default_runtime are not read. --runtime or the brief still name another.`
+      : " Name another with --runtime, a USE_* rule or the brief; one that is not green is refused, never substituted."),
   );
 }
 
@@ -190,7 +195,10 @@ add(
   const pinnedEffort = resolvePinnedEffort();
   const parts: string[] = [];
   parts.push(pinnedModel ? `model ${pinnedModel} (pinned in execution.model)` : "no model");
-  parts.push(pinnedEffort ? `effort ${pinnedEffort} (pinned in execution.effort)` : "no effort");
+  const caller = detectCurrentHost();
+  const inherited = !pinnedEffort && caller ? inheritedEffort(caller) : null;
+  parts.push(pinnedEffort ? `effort ${pinnedEffort} (pinned in execution.effort)`
+    : inherited ? `no effort, except ${inherited} on ${caller}, the effort of the ${caller} session this runs in` : "no effort");
   const pinned = pinnedModel || pinnedEffort;
   add(
     "runtime: model & effort",
@@ -199,8 +207,46 @@ add(
     + (pinned
       ? " Clear the pin to let each CLI use its own default."
       : " Each CLI uses what its own configuration says, which is the intended default.")
-    + " Effort reaches claude (--effort) and codex (model_reasoning_effort); no other runtime has the concept.",
+    + " With no effort set, a worker on the runtime of the session that started it takes that session's effort (Claude Code, Codex)."
+    + " Effort reaches claude (--effort), codex (model_reasoning_effort) and muse (--reasoning-effort); no other runtime has the concept.",
   );
+}
+
+// SECTION 1a-quinquies: THE QUALITY JUDGE — the last `nrv doctor --judge` of
+// each runtime, read here and never run: a check spends one model call per
+// runtime (harness/lib/judge-check.ts). On Codex the judge gave no verdict for
+// weeks and nothing said so; a failed check is a warning until it passes again.
+{
+  const last = Object.values(readJudgeRecord());
+  if (!last.length) {
+    add("judge: last check", "PASS", "never checked here. `nrv doctor --judge` makes one short call to the quality judge on each runtime (about 30 s, in parallel) to know it answers.");
+  }
+  for (const check of last) {
+    const when = `${check.at.slice(0, 10)}, engine ${check.engine_version}${check.runtime_version ? `, ${check.runtime_version}` : ""}`;
+    if (check.ok) add(`judge: ${check.runtime}`, "PASS", `answers (${when})`);
+    else if (check.status === "quota") add(`judge: ${check.runtime}`, "PASS", `out of quota at the last check (${when}); not a fault`);
+    else add(`judge: ${check.runtime}`, "WARN", `${check.status.replace(/_/g, " ")}: ${check.reason} (${when}). A run whose judge is here is decided by offline rules that do not read the brief; \`nrv doctor --judge\` checks again.`);
+  }
+}
+
+// SECTION 1a-sexies: NIRVANA'S BROWSER AND COMPUTER USE (_shared/lib/agent-tools.ts),
+// off unless tools.browser or tools.computer turns them on, or the desktop app does
+// for work started from a conversation. Missing is fine: each installs itself on
+// its first use. Which browser a run uses is `nrv browser status`; it is not probed
+// here, where nothing may connect.
+for (const kind of ["browser", "computer"] as const) {
+  const tool = AGENT_TOOLS[kind];
+  const version = toolVersion(kind);
+  if (!version) add(`tools: ${kind}`, "PASS", `${tool.pkg} not installed; it installs itself on its first use (\`nrv tools install ${kind}\` does it now).`);
+  else if (version !== tool.version) add(`tools: ${kind}`, "WARN", `${tool.pkg} ${version}, pinned ${tool.version}: \`nrv tools install ${kind}\`.`);
+  else add(`tools: ${kind}`, "PASS", `${tool.pkg} ${version}, through \`nrv ${kind}\``);
+}
+if (process.platform === "darwin" && toolEntry("computer")) {
+  const done = spawnSync(process.execPath, [toolEntry("computer")!, "doctor", "--json"], { encoding: "utf8", timeout: 15_000 });
+  let state: { allGranted?: boolean; missingPermissions?: string[] } | null = null;
+  try { state = JSON.parse(done.stdout); } catch { /* no answer */ }
+  if (state) add("tools: computer permissions", state.allGranted ? "PASS" : "WARN",
+    state.allGranted ? "Accessibility and Screen Recording given to Open Computer Use" : `missing ${state.missingPermissions?.join(" and ")}: \`nrv computer setup\` opens the window where they are given, once.`);
 }
 
 // SECTION 1a-ter: CLAWS ON PROJECTS — OpenClaw works in an agent's workspace,
@@ -317,11 +363,15 @@ if (which("openclaw")) {
 // hook nobody trusted, silently, so `codex exec` would audit nothing while the
 // file looked wired. `nrv setup` writes both; this line checks both.
 if (which("codex")) {
-  const entries = codexHookTrustEntries(codexHooksPath(), codexConfigPath(), "audit-emit-from-hook.ts");
+  const ours = (token: string) => codexHookTrustEntries(codexHooksPath(), codexConfigPath(), token);
+  const audit = ours("audit-emit-from-hook.ts");
+  const context = ours("gemini-session-start.ts");
+  const entries = [...audit, ...context];
   const untrusted = entries.filter((e) => !e.trusted);
-  if (entries.length === 0) add("codex: audit hooks", "WARN", `not wired in ${codexHooksPath().replace(HOME, "~")} — run: nrv setup`);
+  if (audit.length === 0) add("codex: audit hooks", "WARN", `not wired in ${codexHooksPath().replace(HOME, "~")} — run: nrv setup`);
   else if (untrusted.length) add("codex: audit hooks", "WARN", `${untrusted.length}/${entries.length} present but not trusted — a headless run skips them; run: nrv setup`);
-  else add("codex: audit hooks", "PASS", `${entries.length} hook(s) wired and trusted (PreToolUse/PostToolUse: Bash|apply_patch)`);
+  else if (context.length === 0) add("codex: audit hooks", "WARN", "the session hook is missing, so Codex may not follow when to use Nirvana (orchestrator.mode) — run: nrv setup");
+  else add("codex: audit hooks", "PASS", `${entries.length} hook(s) wired and trusted (PreToolUse/PostToolUse: Bash|apply_patch; SessionStart)`);
 }
 
 // SECTION 1a-quinquies: ANTIGRAVITY CONTEXT HOOK — agy reads named hooks from
@@ -915,7 +965,7 @@ const clonesReg = (() => {
   try {
     return cloneRegistryPath();
   } catch {
-    return path.join(HOME, ".nirvana", ".mind-clones-registry.json");
+    return globalCloneRegistryPath();
   }
 })();
 for (const [reg, label] of [[squadsReg, "squads"], [bizReg, "businesses"], [clonesReg, "mind-clones"]] as const) {

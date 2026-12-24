@@ -50,9 +50,45 @@ nrv config unset quality_gate.max_revisions --global
 Two keys deserve a word, because the obvious thing to set is the thing not to
 set. `execution.model` and `execution.effort` are empty by design: a dispatch
 names no model and no effort, so each CLI uses whatever its own configuration
-says. Pinning them here overrides that for every run on this machine, including
+says. With no effort set, a worker that runs on the same runtime as the session
+that started it takes that session's effort: Claude Code hands it to its
+commands as `CLAUDE_EFFORT`, and Codex records it on each turn of the session.
+Pinning them here overrides that for every run on this machine, including
 runtimes where the value means nothing. Set them when you have a reason, not as
-setup.
+setup. Since 0.19.36 only the `economy` profile sets an effort (`medium`).
+
+Two keys turn on Nirvana's own tools for every worker, since 0.19.38:
+`tools.browser` (the web browser, `nrv browser`) and `tools.computer` (the
+desktop apps, `nrv computer`). Both are `false`: a worker uses the browser and
+computer use of the runtime it runs on. `NIRVANA_TOOLS_BROWSER=1` and
+`NIRVANA_TOOLS_COMPUTER=1` turn them on for one run, as a host app does for the
+work started where the person turned them on. Each tool installs itself on its
+first use. Which browser a run uses is never asked: see `nrv browser status`.
+
+`delivery.check` (`true`) is the one switch for everything that checks a
+delivery before it reaches you: the second review, the verification, the
+quality gate with its judge, and the corrections they ask for. With it off,
+what the worker returned goes out as it is and the run says it was not checked;
+only the value of a secret this machine holds still withholds it. Like every
+key here it holds in all projects (`--global`) or in one (`--project`), and the
+project's own value wins.
+
+`library.scope` (`global`, `project` or `merge`) is which library a project
+sees, and `orchestrator.mode` (`on-demand` or `always`) is when the agents in
+it use Nirvana. Since 0.19.40 both can be chosen for every project
+(`--global`). A project's own choice wins over that one, as everywhere, and is
+kept in its `.nirvana/project.yaml`, where `nrv init --scope` and
+`nrv init --orchestrators` also write it. A project that never chose follows
+every project's, the ones made before 0.19.40 included.
+
+Since 0.19.41 a change of `orchestrator.mode` reaches the agents on its own.
+Claude Code, Codex and Antigravity are told the mode in force when a session
+starts, where the project's `AGENTS.md`, `CLAUDE.md` or `GEMINI.md` was written
+for the other one; a session already open keeps the one it started with, except
+in Antigravity. A project's own choice also rewrites the engine's note in those
+three files, in place and with your lines kept, for every other runtime that
+reads them. A choice for every project changes no file: for another runtime,
+run `nrv init .` in the project.
 
 Inside a project, `set` and `unset` default to `--project`; outside one, to
 `--global`. `--global` is always explicit about which file it means.

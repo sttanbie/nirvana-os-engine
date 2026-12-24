@@ -1,4 +1,4 @@
-// business-solo.test.ts — a business run as one agent that opens nothing.
+// business-solo.test.ts — a business run as one agent.
 //
 // Hermetic: a fixture business and squad on disk, a canned cascade runner in
 // place of a runtime. No LLM, no network.
@@ -175,10 +175,11 @@ describe("squads a request names", () => {
 });
 
 describe("the solo role", () => {
-  test("may dispatch nothing", () => {
-    for (const target of ["business", "employee", "squad", "agent-x", "planner", "exec", "solo"] as const) {
+  test("may open no team and no decision step; its one door is a counted call to another runtime", () => {
+    for (const target of ["business", "employee", "squad", "agent-x", "planner", "solo", null] as const) {
       expect(roleMayDispatch(target, { NIRVANA_DISPATCH_ROLE: "solo" })).toBe(false);
     }
+    expect(roleMayDispatch("exec", { NIRVANA_DISPATCH_ROLE: "solo" })).toBe(true);
   });
 });
 
@@ -266,14 +267,30 @@ describe("the prompt", () => {
   test("the worker plans its seats and says which one it works as (nrv seat)", () => {
     const prompt = buildSoloPrompt({ ...baseArgs(), briefFile: "/b/brief.md" }, seats(), [], {});
     const section = prompt.slice(prompt.indexOf("## Seats"), prompt.indexOf("- `al-ceo`"));
-    expect(section).toContain("run `nrv seat plan <slug> ...` with them in the order you expect, before you work as the first");
-    expect(section).toContain("Each time you start working as a seat, open its file and run `nrv seat <slug>`");
-    expect(section).toContain("to return to a seat later, run `nrv seat <slug>` again");
+    expect(section).toContain("run `nrv seat plan <slug> ...` with the seats this request needs, in the order you expect");
+    expect(section).toContain('Before you write anything as a seat, open its file and run `nrv seat <slug> --did "<what the one before did>" --now "<what this one does>"`');
+    expect(section).toContain("again each time you return to one");
+    expect(section).toContain("a file counts for the seat at work when it is written");
+  });
+
+  test("with \"Done when\" items, the worker is told the exact _CLAIMS.json and their ids", () => {
+    const criteria = [{ id: "d1", description: "a", blocking: true }, { id: "d2", description: "b", blocking: false }];
+    const told = buildSoloPrompt({ ...baseArgs(), briefFile: "/b/brief.md" }, seats(), [], {}, [], { criteria });
+    expect(told).toContain(`- \`${path.join(OUTPUTS, "_CLAIMS.json")}\`: a JSON array with one entry per "Done when" item of the brief, in order (d1, d2; blocking: d1):`);
+    expect(told).toContain('`[{"id": "d1", "files": ["<path>"], "locator": "<where in them>", "evidence": "<what they show>"}]`');
+    expect(told).toContain(`each a path relative to \`${OUTPUTS}\`, or absolute, with nothing after the file name`);
+    const without = buildSoloPrompt({ ...baseArgs(), briefFile: "/b/brief.md" }, seats(), [], {});
+    expect(without).toContain('`{"id": "d1", "evidence": "<file>:<lines>, <what it shows>"}`');
+    expect(without).not.toContain('"locator"');
+    // The run reads the items from the brief it hands the worker.
+    const prep = prepareBusinessSolo(baseArgs({ brief: "## Request (verbatim)\nLaunch a course.\n\n## Done when\n- must publish the page\n- a clear title\n" }));
+    expect(prep.prompt).toContain('in order (d1, d2; blocking: d1):');
   });
 
   test("small: the prompt stays well under the ~10k-token seat prompts it replaces", () => {
     const prompt = buildSoloPrompt({ ...baseArgs(), briefFile: "/b/brief.md" }, seats(), [], {});
-    expect(prompt.length).toBeLessThan(4900);
+    // 0.19.42: 400 more characters, for what each seat did and does now, which the person follows live.
+    expect(prompt.length).toBeLessThan(5_200);
   });
 
   test("no squad picked: the prompt says how to find one without dispatching", () => {

@@ -28,6 +28,7 @@ import { extractJsonObject, jsonObjectsIn } from "../../_shared/lib/model-json.t
 import { isRunStateFile } from "../../_shared/lib/run-plumbing.ts";
 import { briefWorkDirs } from "../../_shared/lib/brief-work-dirs.ts";
 import { doneWhenCriteria, requestFile, type Criterion } from "./work-brief.ts";
+import { currentBrief } from "../../_shared/lib/run-messages.ts";
 import { soloDirective } from "./business-solo.ts";
 import { loadRuntimeRules, matchedVetoes, type RuntimeRule } from "./runtime-rules.ts";
 import * as runLedger from "./run-ledger.ts";
@@ -110,25 +111,47 @@ export function criteriaFromBrief(text: string): Criterion[] {
 
 export interface Claim { id: string; evidence: string }
 
+/**
+ * A claim's evidence as one string. Two shapes are read: `evidence` alone
+ * ("report.md:10-40, the tables"), and `files` (a path or a list of them) with
+ * an optional `locator` and `evidence` saying what they show, which the
+ * worker's prompt asks for (claimsContract): the paths then reach the check
+ * as written, a space in a name included.
+ */
+function claimEvidence(c: any): string {
+  const said = String(c?.evidence ?? "").trim();
+  const files = (Array.isArray(c?.files) ? c.files : typeof c?.files === "string" ? [c.files] : [])
+    .filter((f: unknown) => typeof f === "string" && f.trim()).map((f: string) => f.trim());
+  if (!files.length) return said;
+  const locator = String(c?.locator ?? "").trim();
+  return `${files.map((f: string) => `\`${f}\``).join(", ")}${locator ? ` (${locator})` : ""}${said ? `: ${said}` : ""}`;
+}
+
 export function readClaims(file: string): Claim[] | null {
   try {
     const raw = JSON.parse(fs.readFileSync(file, "utf8"));
     const list = Array.isArray(raw) ? raw : Array.isArray(raw?.claims) ? raw.claims : null;
     if (!list) return null;
     return list
-      .map((c: any) => ({ id: String(c?.id ?? "").trim(), evidence: String(c?.evidence ?? "").trim() }))
+      .map((c: any) => ({ id: String(c?.id ?? "").trim(), evidence: claimEvidence(c) }))
       .filter((c: Claim) => c.id);
   } catch { return null; }
 }
 
+/** What follows a file name to say where in it: `:12`, `:10-40`, `:L1-L82`,
+ *  `:pages 1-80`, `:pp.22`, `#L12`, `#section`. A Windows drive (`C:\`) is
+ *  not one: the colon must follow the file's extension. */
+const LOCATOR_SUFFIX = /(\.[A-Za-z0-9]{1,8})[:#][^\\/]*$/;
+
 /** The file references an evidence string carries: backticked spans and
- *  path-shaped tokens, with a `:12`, `:10-40` or `#L12` line suffix removed.
- *  Either separator; relative or absolute. */
+ *  path-shaped tokens, with what says where in the file removed
+ *  (LOCATOR_SUFFIX). Either separator; relative or absolute. Several in one
+ *  string are each a reference: "book.pdf:pages 1-80, cover.png". */
 export function evidencePaths(evidence: string): string[] {
   const out = new Set<string>();
   const add = (raw: string) => {
     let t = raw.trim().replace(/^["'(<[]+/, "").replace(/[>"')\],;.]+$/, "");
-    t = t.replace(/#L\d+(?:-L?\d+)?$/i, "").replace(/:\d+(?:-\d+)?(?::\d+)?$/, "");
+    t = t.replace(LOCATOR_SUFFIX, "$1");
     if (/[^\\/]\.[A-Za-z0-9]{1,8}$/.test(t)) out.add(t);
   };
   for (const m of evidence.matchAll(/`([^`]+)`/g)) add(m[1]);
@@ -251,7 +274,7 @@ export function precheckSolo(outputsRoot: string, criteria: Criterion[], workDir
 // ── the reviewer ──────────────────────────────────────────────────────────
 
 /** The reviewer's prompt: the brief, the criteria, the worker's claims, and the rule that silence rejects. */
-export function buildSoloReviewPrompt(o: { business: string; briefFile: string; outputsRoot: string; criteria: Criterion[]; claims: Claim[] | null; requestFile?: string | null }): string {
+export function buildSoloReviewPrompt(o: { business: string; briefFile: string; outputsRoot: string; criteria: Criterion[]; claims: Claim[] | null; requestFile?: string | null; skills?: { id: string; what: string }[] }): string {
   const list = o.criteria.length
     ? o.criteria.map((c) => `- \`${c.id}\`${c.blocking ? " **(blocking)**" : ""}: ${c.description}`).join("\n")
     : "- (the brief has no \"Done when\" items, so nothing can be confirmed against it; judge against the brief and say what you found in `notes`)";
@@ -274,6 +297,12 @@ export function buildSoloReviewPrompt(o: { business: string; briefFile: string; 
     "Start from these pointers, and check each one where it points.",
     claims,
     "",
+    ...(o.skills?.length ? [
+      "## Skills the work followed",
+      "The worker was given these skills and told to follow them. What one of them directs is a choice of the work, never a defect by itself, and not yours to undo. Where a skill and the brief disagree, the brief wins.",
+      ...o.skills.map(s => `- ${s.id}${s.what ? `: ${s.what}` : ""}`),
+      "",
+    ] : []),
     "## Statements nobody can trace",
     "List every figure, price, date, guarantee, promise or factual claim in the delivery that neither the brief nor a source you can open (a file, or a source the delivery cites) supports. An invented number is a defect even when every criterion holds.",
     "",
@@ -443,6 +472,8 @@ export interface SoloReviewArgs {
    *  (`nrv run-track stop` abandons it) nothing more is spawned. `handle`
    *  defaults to this machine's ledger. */
   ledger?: { runId: string; watchDir?: string; handle?: runLedger.LedgerHandle };
+  /** The skills the worker followed: the reviewer is told, so it does not ask to undo what they direct. */
+  skills?: { id: string; what: string }[];
   /** The project's runtime rules, for a correction run's solo directive when the launch carries none. */
   rulesDirective?: string;
   emit?: (event: string, payload: Record<string, unknown>) => void;
@@ -476,7 +507,8 @@ export function runSoloReviewStage(a: SoloReviewArgs): SoloReviewOutcome {
   const emit = a.emit ?? (() => {});
   const log = a.log ?? (() => {});
   const run = a.runImpl ?? runHeadless;
-  const briefText = (() => { try { return fs.readFileSync(a.briefFile, "utf8"); } catch { return ""; } })();
+  // The brief the person rewrote while the work ran, when they did (run-messages.ts): it is what "done" means now.
+  const briefText = currentBrief(a.worker.launch.workspace, (() => { try { return fs.readFileSync(a.briefFile, "utf8"); } catch { return ""; } })());
   const criteria = criteriaFromBrief(briefText);
   const userWords = requestFile(briefText, { baseDirs: [a.projectRoot], briefFile: a.briefFile });
   const workDirs = briefWorkDirs(briefText, a.outputsRoot);
@@ -568,7 +600,7 @@ export function runSoloReviewStage(a: SoloReviewArgs): SoloReviewOutcome {
     if (halt) return halt;
     const prompt = buildSoloReviewPrompt({
       business: a.business, briefFile: a.briefFile, outputsRoot: a.outputsRoot, criteria,
-      claims: readClaims(path.join(a.outputsRoot, "_CLAIMS.json")), requestFile: userWords,
+      claims: readClaims(path.join(a.outputsRoot, "_CLAIMS.json")), requestFile: userWords, skills: a.skills,
     });
     fs.writeFileSync(path.join(reviewDir, `prompt-${pass}.md`), prompt, "utf8");
     const r = run({

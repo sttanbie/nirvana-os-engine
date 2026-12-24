@@ -32,7 +32,11 @@ const PASSING_HTML = [
 const FAKE_CLAUDE = String.raw`
 import * as fs from "node:fs";
 import * as path from "node:path";
-await Bun.stdin.text();
+const prompt = await Bun.stdin.text();
+if (process.env.FAKE_CLAUDE_NO_REVISION && prompt.includes("REVISION INSTRUCTION")) {
+  console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "done", session_id: "sess-fake", total_cost_usd: 0.01 }));
+  process.exit(0);
+}
 const ms = Number(process.env.FAKE_SLEEP_MS || "0");
 if (ms) await new Promise((r) => setTimeout(r, ms));
 const out = process.env.FAKE_CLAUDE_OUTPUTS_ROOT;
@@ -155,7 +159,7 @@ describe("nrv mcp: the protocol", () => {
     expect((await client.request("ping")).result).toEqual({});
     const list = await client.request("tools/list", {}, "\r\n");
     expect(list.result.resultType).toBeUndefined();
-    expect(list.result.tools.map((t: any) => t.name)).toEqual(["find", "dispatch", "skill_search", "skill_get", "job_status", "job_wait", "job_cancel", "job_list", "revise", "team_cost", "lessons_list", "lessons_accept", "lessons_reject", "approval_wait"]);
+    expect(list.result.tools.map((t: any) => t.name)).toEqual(["find", "dispatch", "skill_search", "skill_get", "job_status", "job_wait", "job_cancel", "job_tell", "job_list", "revise", "work_judge", "team_cost", "lessons_list", "lessons_accept", "lessons_reject", "approval_wait"]);
     for (const t of list.result.tools) {
       expect(t.inputSchema.type).toBe("object");
       expect(t.description.length).toBeGreaterThan(40);
@@ -170,7 +174,7 @@ describe("nrv mcp: the protocol", () => {
     expect(discover.result._meta["io.modelcontextprotocol/serverInfo"].name).toBe("nirvana");
     const list = await client.request("tools/list", { _meta: MODERN });
     expect(list.result.resultType).toBe("complete");
-    expect(list.result.tools).toHaveLength(14);
+    expect(list.result.tools).toHaveLength(16);
     expect(typeof list.result.ttlMs).toBe("number");
     const bad = await client.request("tools/list", { _meta: { "io.modelcontextprotocol/protocolVersion": "1900-01-01" } });
     expect(bad.error.code).toBe(-32022);
@@ -224,6 +228,33 @@ describe("nrv mcp: dispatch as a job", () => {
     expect(list.structuredContent.jobs[0].job_id).toBe(id);
   }, 180_000);
 
+  test("a part of a work is not judged alone; work_judge judges the work, and refuses while there is none", async () => {
+    const fx = fixture();
+    const outputs = path.join(fx.project, "finance");
+    const client = start(fx, { FAKE_CLAUDE_OUTPUTS_ROOT: outputs });
+    const none = await client.call("work_judge", { work: "20261218-close" });
+    expect(none.isError).toBe(true);
+    expect(text(none)).toContain("no work named '20261218-close' here");
+    const both = await client.call("dispatch", { target: "squad", slug: "ledger", request: "Close the month.", part_of: "20261218-close", look: "visual" });
+    expect(text(both)).toContain("pass look to work_judge");
+    const d = await client.call("dispatch", { target: "squad", slug: "ledger:finance.close.execute", request: "Close the month.", outputs_root: "finance", part_of: "20261218-close" });
+    expect(d.structuredContent.command).toContain("--part-of=20261218-close");
+    const part = await waitDone(client, d.structuredContent.job_id);
+    expect(part.structuredContent.state).toBe("delivered");
+    expect(JSON.parse(fs.readFileSync(path.join(outputs, "_STATUS.json"), "utf8"))).toMatchObject({ gate: "skipped", part_of: "20261218-close" });
+    const j = await client.call("work_judge", { work: "20261218-close", request: "Close the month." });
+    expect(j.isError, text(j)).toBeUndefined();
+    const done = await waitDone(client, j.structuredContent.job_id);
+    expect(done.structuredContent.state).toBe("delivered");
+    expect(JSON.parse(fs.readFileSync(path.join(outputs, "_STATUS.json"), "utf8"))).toMatchObject({ judged_with: "20261218-close" });
+    // A judge that gives no verdict ends at once, with reservations: the check was made, and is no failed start.
+    const judging = start(fx, { FAKE_CLAUDE_OUTPUTS_ROOT: outputs, NIRVANA_JUDGE_ENABLED: "true" });
+    const unread = await judging.call("work_judge", { work: "20261218-close" });
+    expect(unread.isError, text(unread)).toBeUndefined();
+    const told = await waitDone(judging, unread.structuredContent.job_id);
+    expect(told.structuredContent).toMatchObject({ state: "delivered_with_reservations", exit_code: 0 });
+  }, 180_000);
+
   test("job_cancel ends a running job; notifications/cancelled drops a job_wait without an answer", async () => {
     const fx = fixture();
     const outputs = path.join(fx.project, "slow");
@@ -239,6 +270,18 @@ describe("nrv mcp: dispatch as a job", () => {
     await Bun.sleep(1500);
     expect(client.answers.has(String(pending.id))).toBe(false);
 
+    // While it runs, the person can tell it something: it is kept in the run folder for the worker's next step.
+    let told = await client.call("job_tell", { job_id: id, message: "Close it in euros, not dollars." });
+    for (let i = 0; i < 40 && told.isError; i++) {
+      await Bun.sleep(250);
+      told = await client.call("job_tell", { job_id: id, message: "Close it in euros, not dollars." });
+    }
+    expect(told.isError, text(told)).toBeUndefined();
+    expect(told.structuredContent.message.text).toBe("Close it in euros, not dollars.");
+    expect(told.structuredContent.message.via).toBe("mcp");
+    expect(told.structuredContent.delivery.live).toBe(true);
+    expect(text(told)).toContain("Claude Code reads it");
+
     const c = await client.call("job_cancel", { job_id: id });
     expect(c.isError).toBeUndefined();
     expect(c.structuredContent.status).toBe("cancelled");
@@ -247,7 +290,27 @@ describe("nrv mcp: dispatch as a job", () => {
     expect(text(w)).toContain("cancelled");
     const again = await client.call("job_cancel", { job_id: id });
     expect(text(again)).toContain("Nothing to cancel");
+    const late = await client.call("job_tell", { job_id: id, message: "One more thing." });
+    expect(late.isError).toBe(true);
+    expect(text(late)).toContain("is not running");
   }, 120_000);
+
+  test("a revision that changed no file says so, never that it did not start", async () => {
+    const fx = fixture();
+    const outputs = path.join(fx.project, "finance");
+    const client = start(fx, { FAKE_CLAUDE_OUTPUTS_ROOT: outputs, FAKE_CLAUDE_NO_REVISION: "1" });
+    const d = await client.call("dispatch", { target: "squad", slug: "ledger:finance.close.execute", request: "Close the month.", outputs_root: "finance" });
+    expect(d.isError, text(d)).toBeUndefined();
+    const done = await waitDone(client, d.structuredContent.job_id);
+    expect(done.structuredContent.state).toBe("delivered");
+    const r = await client.call("revise", { project: done.structuredContent.project, change: "Add the quarter's total." });
+    // Ended within the first seconds, the call answers with how it ended; later, job_wait does.
+    const ended = r.isError ? r : await waitDone(client, r.structuredContent.job_id);
+    expect(ended.structuredContent.state).toBe("no_changes_applied");
+    expect(text(ended)).toContain("The revision changed no file");
+    expect(text(ended)).not.toContain("stopped before it got to work");
+    if (r.isError) expect(text(r)).toContain("ended without changing any file");
+  }, 180_000);
 
   test("a dispatch that cannot run is an error with its reason, not a job id that fails later", async () => {
     const client = start(fixture());

@@ -49,7 +49,8 @@ without them. Each label starts a line and ends in a colon; `Decisions`,
 `Explain back` and `Done when` take `-` bullets below. Each `Done when` bullet
 becomes a criterion (`d1`, `d2`, ...) for the review and the gate. The explain-back
 checks are `(non-blocking)`: they count toward the score and never withhold the
-work. `Session` is `new`, or `continue <project>`.
+work. `Session` is `new`, or `continue <project>`. `Runtime calls` is optional:
+`codex, images, up to 25` when another runtime makes pieces of the work.
 
 ## How to write it
 
@@ -70,7 +71,7 @@ names, paths, quotes and the user's own words are never simplified.
 
 The explain-back files live in `_explain/` and in `_SUMMARY.md`, which the
 quality gate does not judge as deliverables, so the project's prose rules
-cannot fail the work over them. With `execution.visual_checks` off (every
-profile but `max`) the worker makes the diagram and the HTML page but takes no
-screenshots and drives no GUI to check them, and no criterion asks for that.
+cannot fail the work over them. The worker makes the diagram and the
+HTML page but takes no screenshots and drives no GUI to check them, and no
+criterion asks for that: the judge looks at the end (`--look visual`).
 A brief does not change settings; `nrv config set` does, when the user asked.

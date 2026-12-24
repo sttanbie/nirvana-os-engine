@@ -11,18 +11,19 @@
  * is left enrichable — populated from MANIFEST `routing:` if present, empty
  * otherwise, so the personal enrichment pass fills it incrementally.
  *
- * Scope: global → ~/.nirvana/.mind-clones-registry.json; project/merge →
+ * Scope: global → ${NIRVANA_HOME:-~}/.nirvana/.mind-clones-registry.json; project/merge →
  * <projectRoot>/.nirvana/.mind-clones-registry.json (project clones override).
  */
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import * as os from "node:os";
 import { paths, parseArgs, EXIT } from "../lib/bun-helpers.ts";
 import { resolveScope } from "../lib/scope.ts";
 import { writeFileAtomic } from "../lib/atomic-write.js";
 import { isInvalidProjectRoot } from "../lib/project-root.js";
 import { projectOwnsLibraryIndex } from "../lib/paths.js";
+import { globalCloneRegistryPath } from "../lib/clone-resolver.ts";
+import { entryFolders } from "../lib/library-links.js";
 
 const YAML = require("yaml");
 
@@ -49,10 +50,10 @@ if (!scope.projectRoot && !isInvalidProjectRoot(process.cwd())) {
 
 const roots = scope.mindCloneDirs.length ? scope.mindCloneDirs : [paths.DNA_LIBRARY];
 
-const registryDir = scope.projectRoot
-  ? path.join(scope.projectRoot, ".nirvana")
-  : path.join(os.homedir(), ".nirvana");
-const registryPath = path.join(registryDir, ".mind-clones-registry.json");
+const globalRegistryPath = globalCloneRegistryPath();
+const registryPath = scope.projectRoot
+  ? path.join(scope.projectRoot, ".nirvana", ".mind-clones-registry.json")
+  : globalRegistryPath;
 
 /**
  * slug → drive category, written next to the library (by the installer, on
@@ -143,15 +144,13 @@ function addClone(slug: string, dir: string, m: any, packCategory: string | null
 for (const root of roots) {
   if (!fs.existsSync(root)) continue;
   const catMap = loadCatMap(root);
-  const entries = fs.readdirSync(root, { withFileTypes: true })
-    .filter((e) => e.isDirectory() && !e.name.startsWith("."));
+  const entries = entryFolders(root);
 
   // Pass 1 — CANONICAL layout (flat): dna/<slug>/MANIFEST.yaml.
   const notClones: typeof entries = [];
   for (const entry of entries) {
-    const dir = path.join(root, entry.name);
-    const m = readManifest(dir);
-    if (m) addClone(entry.name, dir, m, catMap[entry.name] ?? null);
+    const m = readManifest(entry.dir);
+    if (m) addClone(entry.name, entry.dir, m, catMap[entry.name] ?? null);
     else notClones.push(entry);
   }
 
@@ -166,22 +165,17 @@ for (const root of roots) {
   // as old installs reinstall. Flat wins on a slug tie (pass 1
   // first), and here the category comes from the parent directory itself.
   for (const catEntry of notClones) {
-    const catDir = path.join(root, catEntry.name);
-    let subs: typeof entries;
-    try { subs = fs.readdirSync(catDir, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith(".")); }
-    catch { continue; } // unreadable → not a clone library
-    for (const sub of subs) {
-      const dir = path.join(catDir, sub.name);
-      const m = readManifest(dir);
+    for (const sub of entryFolders(catEntry.dir)) {
+      const m = readManifest(sub.dir);
       if (!m) continue;
       legacyNested++;
-      addClone(sub.name, dir, m, catMap[sub.name] ?? catEntry.name);
+      addClone(sub.name, sub.dir, m, catMap[sub.name] ?? catEntry.name);
     }
   }
 }
 
 // EEXIST tolerated: on Windows Bun may throw it even with recursive:true.
-try { fs.mkdirSync(registryDir, { recursive: true }); }
+try { fs.mkdirSync(path.dirname(registryPath), { recursive: true }); }
 catch (e) { if ((e as NodeJS.ErrnoException)?.code !== "EEXIST") throw e; }
 const out = {
   schema_version: "1.0",
@@ -296,7 +290,6 @@ function writeRegistry(target: string, label: string): boolean {
 // So the root must also live OUTSIDE the project. A directory the project
 // carries is the project's, whatever a variable calls it, and it never speaks
 // for the install.
-const globalRegistryPath = path.join(os.homedir(), ".nirvana", ".mind-clones-registry.json");
 // Does the PROJECT relocate the clone library? That is the whole attack
 // surface, and naming it directly beats measuring it. `paths.DNA_LIBRARY`
 // resolves through `cfg()`, which reads the project's .env, so a project that

@@ -436,7 +436,7 @@ A seat with `type: mind_clone` takes its identity from a clone in the library. I
 
 The business agent receives a map of the seats, one line each: slug, role, file path and the voices (clones) the seat pins or hints at.
 
-- To work as a seat, the agent **opens its file first** and runs `nrv seat <slug>`, after naming the seats it expects to play with `nrv seat plan <slug> ...`, so whoever follows the run sees which seat works now (the roster is the run's `_TEAM.json`).
+- To work as a seat, the agent **opens its file first** and runs `nrv seat <slug> --now "<what it does now>"` before it writes anything as that seat, after naming the seats it expects to play with `nrv seat plan <slug> ...`, so whoever follows the run sees which seat works now (the roster is the run's `_TEAM.json`). `--did "<what it did>"`, on the next `nrv seat` or on `nrv seat done`, says what the seat before did. The engine measures the files each turn changed (`_STEPS.jsonl`): a file counts for the seat at work when it is written.
 - To write in a clone's voice, it **opens that clone's persona files first** and never claims a voice it did not load. A clone listed as "not installed" is a defect the gate also catches for pins (`pinned_clone_unresolved`).
 - Only `name`, `role`, `pinned_mind_clones`, `assigned_mind_clones` and `squads_authorized` are read from the frontmatter by the engine when it builds that map. A seat whose frontmatter does not parse still appears, by its file name.
 
@@ -665,7 +665,7 @@ The worker picks the capability its part needs, opens its workflow or task, and 
 
 ## §14 Execution model: the solo run
 
-A dispatched business is **one agent** that is the whole business for one request (`skills/harness/lib/business-solo.ts`). It never dispatches anything: not a squad, not a seat, not another business (role `solo`, an empty dispatch allowance; the engine refuses any dispatch from it).
+A dispatched business is **one agent** that is the whole business for one request (`skills/harness/lib/business-solo.ts`). It opens no team: not a squad, not a seat, not another business (role `solo`; the engine refuses each of those dispatches). The one thing it may open is a piece of its work asked of another runtime, within a quota (§14.7).
 
 ### 14.1 The brief
 
@@ -679,6 +679,7 @@ The orchestrator writes one brief per business with a brief template (`skills/ha
 | `Inputs` | `Inputs` | Paths the worker needs (attachments, another business's `_SUMMARY.md`) |
 | `Deliver` | `Output` | What the deliverable is made of; the engine sets the folder |
 | `Done when` | `Done when` | Observable criteria; `(blocking)` marks those the delivery fails without |
+| `Runtime calls` | `Runtime calls` | Optional: the other runtimes the work needs, for what, and how many calls (§14.7), e.g. `codex, images, up to 25`; `none` when it needs none |
 | `Session` | (none) | `new`, or `continue <project>` (the same as `--continue-from`) |
 
 It states what and why, never how. `nrv brief template` prints the skeleton and names the template file, `nrv brief check <file>` validates the labels the template requires, and `nrv brief decide <file> "<decision>"` appends a decision while the run is going. The worker re-reads the brief at every phase, so decisions reach it without stopping the run. The "Done when" items become review criteria `d1..dn` in either format.
@@ -707,7 +708,7 @@ The worker then:
 | File | Content |
 |---|---|
 | `_SUMMARY.md` | One page at most: what was delivered and where, decisions taken, what is open. The orchestrator reads only this. |
-| `_CLAIMS.json` | An array with one entry per "Done when" item, in order: `{"id": "d1", "evidence": "<file>:<lines>, <what it shows>"}` |
+| `_CLAIMS.json` | An array with one entry per "Done when" item, in order: `{"id": "d1", "files": ["<path>"], "locator": "<where in them>", "evidence": "<what they show>"}`, `locator` optional. The older `{"id": "d1", "evidence": "<file>:<lines>, <what it shows>"}` is still read: a locator after a file name (`:12`, `:L1-L82`, `:pages 1-80`, `#section`) is not part of the path, and several files in one string each count. |
 | `participation.json` | `{"seats": [{"seat", "files"}], "squads": [...], "clones": [...], "created_clones": [{"seat", "slug", "file"}]}`, naming only what it actually used; `created_clones` only when a seat wrote its own card |
 
 The engine credits the seats the worker declares in `participation.json` (event `x_seat_credited`, evidence `declared`); names that are not seats of the business are dropped. Each clone it declares under `clones` is credited the same way (event `x_clone_credited`, with `source`: `seat` for a seat's own voice, `request` for one the engine offered for the request, `seat-fit` for one it offered on a seat with no clone, `own-choice` otherwise). Each card under `created_clones` whose file exists is recorded as a library gap (`~/.nirvana/state/clone-gaps.jsonl`: the seat, the demand, the card's path, the project) and emits `x_clone_created`; the card never enters the library on its own. The voices the engine offered are on `x_business_solo_started` (`voices`). A session that ends before the files are on disk is not a finished run: a headless session dies when its final turn ends, so the worker never leaves background work behind.
@@ -734,6 +735,29 @@ The engine then runs the completeness proof (`verify-deliverable`, §11) and the
 ### 14.6 What does not exist
 
 No director, no chain of seats, no session per seat, no seats as subagents, no handoffs between seats at runtime, no approval chains, no `execution.business_mode` setting, no `--team` or `--single` flag, no `nrv team`.
+
+### 14.7 A piece made by another runtime
+
+The worker, or the worker of a squad dispatched on its own, asks another runtime for a piece it cannot make with its own tools, or that the brief asks to come from there (`skills/harness/lib/runtime-calls.ts`):
+
+```bash
+nrv exec --runtime=codex --work --piece "<name of the piece>" --detach "<the request>"
+nrv job wait <job id>
+nrv exec --calls
+```
+
+- **Only the worker calls.** What it calls runs as the role `exec`, which opens nothing: no runtime, no squad, no business and no schedule. That is what keeps the number of agents equal to the number of calls.
+- **The quota is the work's.** 10 calls, up to 40 when the brief declares it in `Runtime calls`, 3 at the same time, 10 minutes each (`execution.runtime_calls`, `runtime_calls_max`, `runtime_calls_parallel`, `runtime_call_timeout_min`). Corrections and revisions run in the same run folder and use the same balance. A revision in which the user declares more raises the total; nothing used comes back.
+- **Counted before it opens**, in a store outside the run's folder (`~/.nirvana/state/runtime-calls.sqlite`), in one transaction: of two requests with one call left, one is refused.
+- **Codex and Claude Code** can be called. Naming them in `Runtime calls` limits the work to the ones named. A brief that demands another runtime, one that is not installed, or more calls than the maximum stops before anything starts (exit 4), and `nrv brief check` says so first.
+- **Three tries per piece**, and the same request is not made twice. `--session=<id>` goes on from what a call of this work made.
+- **Out of usage, the worker stops calling.** The runtime is closed for the rest of the work, and the worker delivers what it can and lists each missing piece in `_SUMMARY.md`.
+- **Each call has its own folder** (`<run>/calls/<nn>-<piece>/`) and leaves a record: runtime, state, duration, session and files with their hashes. `nrv exec --calls <project> --json` gives it to a program that has to check which files of a delivery came from where. The request itself is not kept.
+- **Exit codes:** 3 refused, 75 too many at the same time (wait for one; not counted).
+
+When the worker ends, or the run is stopped, the calls still running end with it.
+
+A business at work, whoever works for it and what it calls also make no squad, business, blueprint or bot in the library: the commands that create one refuse (`creationRefusal`, `_shared/lib/dispatch-depth.ts`). A squad that is the work's delivery is written in the work's own folder.
 
 ---
 

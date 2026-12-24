@@ -56,12 +56,13 @@ import * as os from "node:os";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
-import { EFFORT_LEVELS, isEffortLevel, resolvePinnedEffort, resolveSystemModel } from "./system-model.ts";
+import { EFFORT_LEVELS, isEffortLevel, resolvePinnedEffort, resolveSystemModel, type EffortLevel } from "./system-model.ts";
+import { callerEffort } from "./caller-effort.ts";
 import { resolveSetting } from "./settings.ts";
 import { childEnv } from "./orca.ts";
 import { childEnvFor, doNotTrack, type ChildEnvMode } from "./child-env.ts";
 import { gatewayArgs, gatewayEnv, gatewayRoute } from "./gateway.ts";
-import { childDepth, currentDepth, currentRole, DEFAULT_MAX_DEPTH, DEPTH_ENV, mayDispatch, refusalMessage, roleMayDispatch, roleRefusalMessage, ROLE_ENV, type DispatchRole } from "./dispatch-depth.ts";
+import { callsAreCounted, childDepth, currentDepth, currentRole, DEFAULT_MAX_DEPTH, DEPTH_ENV, mayDispatch, refusalMessage, underBusiness, UNDER_BUSINESS_ENV, roleMayDispatch, roleRefusalMessage, ROLE_ENV, type DispatchRole } from "./dispatch-depth.ts";
 import { runOrcaWorker } from "./orca-worker.ts";
 import { confineToWorkspace, FENCE_FILE_PREFIX, RUN_WORKSPACE_ENV } from "./run-workspace.ts";
 import { endSeat } from "./run-seat.ts";
@@ -620,39 +621,113 @@ interface RuntimeAdapter {
   envHints: string[];  // env vars that signal this runtime is the host
 }
 
-function adapterCall(host: RuntimeAdapter, persona: string, userMsg: string, opts: Pick<CallOpts, "answerOnly" | "effort"> = {}): AdapterCall {
+type CallShape = Pick<CallOpts, "answerOnly" | "effort" | "readFiles">;
+
+function adapterCall(host: RuntimeAdapter, persona: string, userMsg: string, opts: CallShape = {}): AdapterCall {
   const call: AdapterCall = typeof host.buildCall === "function"
     ? host.buildCall(persona, userMsg)
     : { args: (host.buildArgs as NonNullable<RuntimeAdapter["buildArgs"]>)(persona, userMsg) };
   return withCallOpts(host, call, opts);
 }
 
-/** What `answerOnly` and `effort` add to an adapter's call. Only where the CLI
- *  can say it: claude takes both, codex takes the effort as a config key, and
- *  every other runtime runs as before. Measured on 2026-11-23 with the quality
- *  judge (claude, Opus 5.5, one LinkedIn post): no flags took 44-47 s and
- *  US$ 0.42 in two model turns; the same call answer-only at effort medium
- *  took 17-20 s and US$ 0.03 in one, with the same verdict on a passing and on
- *  a failing post. */
-function withCallOpts(host: RuntimeAdapter, call: AdapterCall, opts: Pick<CallOpts, "answerOnly" | "effort">): AdapterCall {
+/** The environment of a one-shot call. An answer-only call is marked with
+ *  ANSWER_ONLY_ENV, as runHeadless marks a noTools one: Nirvana's own agy
+ *  hook, which runs before every model call, steps aside for it
+ *  (gemini-session-start.ts), so a judge on agy is not handed the session
+ *  context meant for the person's own agent. */
+function lightCallEnv(host: RuntimeAdapter, opts: CallShape): NodeJS.ProcessEnv {
+  const env = doNotTrack(host.cli === "claude" ? headlessClaudeEnv(childEnv()) : childEnv());
+  if (opts.answerOnly) env[ANSWER_ONLY_ENV] = "1";
+  return env;
+}
+
+/** Whether the installed agy takes `--effort`: 1.5.31 lists it, and an agy
+ *  that does not know a flag exits 2 before the model, which would fail every
+ *  call that passed it. Read once per process from `agy --help`. */
+let agyEffortFlag: boolean | null = null;
+function agyTakesEffort(): boolean {
+  if (agyEffortFlag === null) {
+    try {
+      const exec = resolveExecutable("agy");
+      const r = spawnSync(exec.command, exec.args(["--help"]), {
+        windowsHide: true, encoding: "utf8", timeout: 15_000, ...(exec.shell ? { shell: true } : {}),
+      });
+      agyEffortFlag = /(^|\s)--effort\b/.test(`${r.stdout ?? ""}\n${r.stderr ?? ""}`);
+    } catch { agyEffortFlag = false; }
+  }
+  return agyEffortFlag;
+}
+
+/** What `answerOnly`, `effort` and `readFiles` add to an adapter's call, where
+ *  the CLI can say it; the switches are the ones runHeadless uses for a
+ *  `noTools` call of the same runtime:
+ *
+ *  - claude: no tool (`--tools ""`), no MCP server, skill or hook, and `--effort`.
+ *  - codex: the read-only sandbox in place of the bypass, and the effort as a config key.
+ *  - antigravity-cli: plan mode in place of the bypass (a command or a write is
+ *    denied; see runAntigravity), and `--effort` when this agy has it.
+ *  - muse-code: shell, writes and web tools off in place of `--yolo`, and `--reasoning-effort`.
+ *  - kimi-cli, grok-cli, pi, qwen-code, opencode: no switch measured; they run as before.
+ *
+ *  `readFiles` (answer-only only) are the media files the call is given by
+ *  path: claude keeps the Read tool alone, and claude and agy are granted each
+ *  file's folder. The prompt names the one file to open.
+ *
+ *  Measured on 2026-11-23 with the quality judge (claude, Opus 5.5, one
+ *  LinkedIn post): no flags took 44-47 s and US$ 0.42 in two model turns; the
+ *  same call answer-only at effort medium took 17-20 s and US$ 0.03 in one,
+ *  with the same verdict on a passing and on a failing post. On agy the judge
+ *  ran with the bypass and every tool: given an image with no path, it listed
+ *  the delivery folder and ran shell and Python over every image in it, 3 to 5
+ *  minutes per file (2026-12-15). */
+function withCallOpts(host: RuntimeAdapter, call: AdapterCall, opts: CallShape): AdapterCall {
   const effort = (opts.effort ?? "").trim().toLowerCase();
   const level = isEffortLevel(effort) ? effort : null;
+  const readFiles = opts.answerOnly ? [...new Set((opts.readFiles ?? []).map((f) => path.resolve(f)))] : [];
+  const readDirs = [...new Set(readFiles.map((f) => path.dirname(f)))];
   if (host.name === "claude-code") {
     const args = [...call.args];
     const tmpFiles = [...(call.tmpFiles ?? [])];
     if (opts.answerOnly) {
       // The same lean start runHeadless gives a noTools call: no tool, no MCP
       // server, no skill, no hook; the user's model and other settings stay.
+      // A media file to look at leaves the Read tool, and its folder.
       const lean = claudeLeanSettingsArg(resolveExecutable("claude").shell);
-      args.push("--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--settings", lean.value);
+      args.push("--tools", readFiles.length ? "Read" : "", "--strict-mcp-config", "--disable-slash-commands", "--settings", lean.value);
+      for (const dir of readDirs) args.push("--add-dir", dir);
       tmpFiles.push(...lean.tmpFiles);
     }
     if (level) args.push("--effort", level);
     return { ...call, args, ...(tmpFiles.length ? { tmpFiles } : {}) };
   }
-  if (host.name === "codex" && level) {
-    // `exec` stays first: the config override is an option of the subcommand.
-    return { ...call, args: [...call.args, "-c", `model_reasoning_effort=${JSON.stringify(level)}`] };
+  if (host.name === "codex" && (opts.answerOnly || level)) {
+    // `exec` stays first: the sandbox and the config override are options of the subcommand.
+    // The read-only sandbox lets the call read a file and run nothing that writes.
+    const args = opts.answerOnly
+      ? [...call.args.filter((a) => a !== "--dangerously-bypass-approvals-and-sandbox"), "-s", "read-only"]
+      : [...call.args];
+    if (level) args.push("-c", `model_reasoning_effort=${JSON.stringify(level)}`);
+    return { ...call, args };
+  }
+  if (host.name === "antigravity-cli" && (opts.answerOnly || level)) {
+    // `-p=` stays last (AGY_PROMPT_FROM_STDIN): every flag goes before it.
+    // Plan mode, never with --disable-slash-commands (runAntigravity says why).
+    const at = call.args.lastIndexOf(AGY_PROMPT_FROM_STDIN);
+    let head = at >= 0 ? call.args.slice(0, at) : [...call.args];
+    const tail = at >= 0 ? call.args.slice(at) : [];
+    if (opts.answerOnly) {
+      head = [...head.filter((a) => a !== "--dangerously-skip-permissions"), "--mode", "plan"];
+      for (const dir of readDirs) head.push("--add-dir", dir);
+    }
+    if (level && agyTakesEffort()) head.push("--effort", level);
+    return { ...call, args: [...head, ...tail] };
+  }
+  if (host.name === "muse-code" && (opts.answerOnly || level)) {
+    const args = opts.answerOnly
+      ? [...call.args.filter((a) => a !== "--yolo"), "--disable-shell", "--disable-write", "--disable-web-tools"]
+      : [...call.args];
+    if (level) args.push("--reasoning-effort", level);
+    return { ...call, args };
   }
   return call;
 }
@@ -725,9 +800,16 @@ const RUNTIMES: RuntimeAdapter[] = [
     // Autonomy (`codex exec --help`, audited 2026-08-26): "--dangerously-
     // bypass-approvals-and-sandbox  Skip all confirmation prompts and execute
     // commands without sandboxing" — the same flag runCodex passes.
+    // `--skip-git-repo-check`, as runCodex passes it: without the bypass (an
+    // answer-only call's read-only sandbox, or the switch off), `codex exec`
+    // outside a git repository or a folder Codex trusts refuses before the
+    // model ("Not inside a trusted directory", codex 0.177.3, 2026-12-17).
+    // The quality judge runs answer-only in the person's project, which the
+    // desktop app never makes a repository, so on Codex it never gave a
+    // verdict and the offline heuristics drove every correction round.
     buildCall(persona, userMsg) {
       const merged = persona ? `${persona}\n\n---\n\n${userMsg}` : userMsg;
-      const args = ["exec"];
+      const args = ["exec", "--skip-git-repo-check"];
       if (headlessSkipPermissions()) args.push("--dangerously-bypass-approvals-and-sandbox");
       return { args, input: merged };
     },
@@ -922,7 +1004,7 @@ export function callHostAgent(persona: string, userMessage: string, opts: CallOp
     const exec = resolveExecutable(host.cli);
     // A host's gateway (gateway.ts): the call goes through it with the model chosen for the runtime.
     const route = gatewayRoute(host.cli, call.args);
-    const env = doNotTrack(host.cli === "claude" ? headlessClaudeEnv(childEnv()) : childEnv());
+    const env = lightCallEnv(host, opts);
     r = spawnSync(exec.command, exec.args(route ? gatewayArgs(route, call.args) : call.args), {
       windowsHide: true,
       encoding: "utf8",
@@ -1022,14 +1104,23 @@ export interface CallOpts {
   project_id?: string;
   /** Set to false to suppress cost_emission emission for this call. Default true. */
   emitCost?: boolean;
-  /** A call that only returns an answer (a verdict, a JSON): the child gets no
-   *  tools and starts without the user's MCP servers, skills and hooks, where
-   *  the CLI can say so (claude). Other runtimes run as before. */
+  /** A call that only returns an answer (a verdict, a JSON): the child runs no
+   *  command and writes nothing, where the CLI can say so (claude: no tools,
+   *  MCP servers, skills or hooks; codex: the read-only sandbox; agy: plan
+   *  mode; muse: shell, writes and web off; see withCallOpts), and it is marked
+   *  with NIRVANA_ANSWER_ONLY so Nirvana's own agy hook steps aside. Other
+   *  runtimes run as before. */
   answerOnly?: boolean;
   /** Reasoning effort for this call (`low` ... `max`), where the CLI has one
-   *  (claude `--effort`, codex `model_reasoning_effort`). Omitted or not a
-   *  level: the CLI's own default, as before. */
+   *  (claude and agy `--effort`, codex `model_reasoning_effort`, muse
+   *  `--reasoning-effort`). Omitted or not a level: the CLI's own default, as
+   *  before. */
   effort?: string;
+  /** With `answerOnly`: media files the call is given by path and may read
+   *  (the judge looking at an image or a PDF). Their bytes never travel in the
+   *  prompt; claude keeps its Read tool for them, and claude and agy are
+   *  granted their folders. */
+  readFiles?: string[];
   /**
    * TEST-ONLY: bypass detectHost and use this adapter directly. Must conform to
    * the RuntimeAdapter shape ({ name, cli, buildCall|buildArgs, parseStdout }).
@@ -1105,7 +1196,7 @@ export function callHostAgentAsync(persona: string, userMessage: string, opts: C
     const exec = resolveExecutable(host.cli);
     // A host's gateway (gateway.ts): the call goes through it with the model chosen for the runtime.
     const route = gatewayRoute(host.cli, call.args);
-    const env = doNotTrack(host.cli === "claude" ? headlessClaudeEnv(childEnv()) : childEnv());
+    const env = lightCallEnv(host, opts);
     const child = spawn(exec.command, exec.args(route ? gatewayArgs(route, call.args) : call.args), {
       windowsHide: true,
       env: route ? gatewayEnv(route, env) : env,
@@ -1325,6 +1416,9 @@ export interface RunHeadlessOpts {
    *  employee may dispatch a squad, a squad may dispatch nothing. Absent means
    *  the target is unknown, and then only the empty-allowance roles refuse. */
   dispatchRole?: DispatchRole;
+  /** The call taken from the work's quota (harness/lib/runtime-calls.ts) that
+   *  this run is. A business or a squad opens another runtime only with one. */
+  workCall?: string;
   /** Optional model override. Passed as `--model <id>` (or equivalent) to the
    * underlying CLI. Honors model hints from LLM_CASCADE entries. If unset,
    * each CLI uses its own configured default. */
@@ -1332,8 +1426,10 @@ export interface RunHeadlessOpts {
   /** Optional effort override — `low | medium | high | xhigh | max`. Passed
    * only to the CLIs that HAVE the concept: `claude --effort <level>` and
    * codex's own `model_reasoning_effort` config key, overridden per run with
-   * `-c`. Unset (the default) passes nothing, so each CLI uses the effort its
-   * user configured: measured on this machine, `~/.codex/config.toml` carries
+   * `-c`. Unset (the default), a worker on the runtime of the session that
+   * started it takes that session's effort (inheritedEffort), and otherwise
+   * nothing is passed, so each CLI uses the effort its user configured:
+   * measured on this machine, `~/.codex/config.toml` carries
    * `model_reasoning_effort = "xhigh"`, which is exactly the value a dispatch
    * must not overwrite with a guess. A runtime with no effort flag warns once
    * and runs without it rather than failing. */
@@ -1535,6 +1631,9 @@ export interface RunHeadlessResult {
   stalled?: Record<string, unknown> & { rule: string; silent_ms: number; threshold_ms: number; confirmed_at: string };
 }
 
+/** Set by a schedule that watches a folder for the work it starts: that folder (schedule-fire.ts). */
+export const ARRIVALS_DIR_ENV = "NIRVANA_ARRIVALS_DIR";
+
 /**
  * The flag each CLI takes to grant extra directories, or null when it has none.
  * Nirvana hands every run the project dir, the outputs root and the business or
@@ -1603,9 +1702,30 @@ function warnEffortUnsupported(opts: { effort?: string }, runtime: string): void
   console.error(`[effort] ${runtime} has no effort setting — the requested '${raw}' is not passed; the CLI runs at its own default.`);
 }
 
+/** The runtime hosting the session this process runs in, by its env markers
+ *  (runtime-rules detectCurrentHost, which honours NIRVANA_HOST_RUNTIME, the
+ *  name the engine stamps on every child). Loaded at call time: runtime-rules
+ *  imports this module. */
+let sessionHostOf: ((env: NodeJS.ProcessEnv) => string | null) | null | undefined;
+function callerRuntime(): string | null {
+  if (sessionHostOf === undefined) {
+    try { sessionHostOf = require(path.join(import.meta.dir, "..", "..", "harness", "lib", "runtime-rules.ts")).detectCurrentHost; }
+    catch { sessionHostOf = null; }
+  }
+  try { return sessionHostOf ? sessionHostOf(process.env) : null; } catch { return null; }
+}
+
+/** The effort of the session that started this work, when that session is
+ *  `runtime` itself (caller-effort.ts), or null. A worker takes it only when no
+ *  effort was set: by the call, `execution.effort` or the economy profile. */
+export function inheritedEffort(runtime: string): EffortLevel | null {
+  if (!EFFORT_CAPABLE.has(runtime)) return null;
+  try { return callerEffort(runtime, callerRuntime()); } catch { return null; }
+}
+
 function effortFor(opts: { effort?: string }, runtime: string): string | null {
   const raw = (opts.effort ?? "").trim().toLowerCase() || resolvePinnedEffort() || "";
-  if (!raw) return null;
+  if (!raw) return inheritedEffort(runtime);
   if (!isEffortLevel(raw)) {
     if (!effortWarned.has(`bad:${raw}`)) {
       effortWarned.add(`bad:${raw}`);
@@ -1680,6 +1800,7 @@ function driverSpawnSync(cmd: string, args: string[], options: SpawnSyncOptions 
   baseEnv[DEPTH_ENV] = String(childDepth());
   // And WHAT it is, so its own dispatches answer to the role rule.
   if (spawnAsRole) baseEnv[ROLE_ENV] = spawnAsRole;
+  if (underBusiness(spawnAsRole)) baseEnv[UNDER_BUSINESS_ENV] = "1";
   // And WHERE it runs, so what it dispatches belongs to its run.
   if (spawnInWorkspace) baseEnv[RUN_WORKSPACE_ENV] = spawnInWorkspace;
   if (spawnExtraEnv) Object.assign(baseEnv, spawnExtraEnv);
@@ -3187,6 +3308,16 @@ export function runHeadless(opts: RunHeadlessOpts): RunHeadlessResult {
     catch { /* audit is never the reason a refusal fails to happen */ }
     return { ok: false, runtime: opts.runtime, sessionId: null, result: "", costUsd: null, exitCode: null, stderr: error, durationMs: 0, error };
   }
+  // A business or a squad may call another runtime, and only a call the quota
+  // of its work has already counted: whatever else opens a raw runtime from
+  // inside a worker (a squad activation's fixer, a script) stays refused.
+  if (opts.dispatchRole === "exec" && callsAreCounted() && !opts.workCall) {
+    const error = "dispatch refused: a running work calls another runtime only through nrv exec --piece, which counts it. Produce the deliverable yourself with the tools you have.";
+    console.error(`[driver] ${error}`);
+    try { loadAudit()?.emit?.("x_dispatch_role_refused", { role: currentRole(), target: "exec", runtime: opts.runtime, reason: "uncounted" }); }
+    catch { /* audit is never the reason a refusal fails to happen */ }
+    return { ok: false, runtime: opts.runtime, sessionId: null, result: "", costUsd: null, exitCode: null, stderr: error, durationMs: 0, error };
+  }
   // Agents dispatching agents, bounded. The ceiling is read here because this
   // is the one funnel every dispatch of every runtime passes through, and a
   // refusal has to look like a failed run so callers already handle it.
@@ -3203,6 +3334,11 @@ export function runHeadless(opts: RunHeadlessOpts): RunHeadlessResult {
   // The operator's switch outranks the caller: with the bypass disabled every
   // runner takes its restricted path, the same one `--safe` selects.
   if (!headlessSkipPermissions() && opts.yolo !== false) opts = { ...opts, yolo: false };
+  // Restricted, a runtime reads only the folders it was granted: the one whose
+  // arriving files started this work is one of them. Codex reads the whole disk
+  // either way, and its grant would also let it write there.
+  const arrivals = process.env[ARRIVALS_DIR_ENV];
+  if (arrivals && path.isAbsolute(arrivals) && opts.yolo === false && !opts.noTools && opts.runtime !== "codex") opts = { ...opts, addDirs: [...(opts.addDirs ?? []), arrivals] };
   // A budget cap the runtime cannot enforce is worse than no cap: the caller
   // believes the run is bounded. The contract calls the cap HARD, so say
   // plainly when it is not being applied. The caller-side accumulator
@@ -3219,10 +3355,28 @@ export function runHeadless(opts: RunHeadlessOpts): RunHeadlessResult {
       );
     }
   }
+  // A worker that may call other runtimes carries its own id, so the calls it
+  // leaves running when it ends are ended with it.
+  const worker = opts.workspace && (opts.dispatchRole === "solo" || opts.dispatchRole === "squad") ? randomUUID() : null;
+  if (worker) opts = { ...opts, env: { ...(opts.env ?? {}), NIRVANA_WORKER_ID: worker } };
   // Ledgered runs get the heartbeat sidecar + the 7-day wall-clock backstop;
   // unledgered calls are byte-for-byte the historical behavior.
-  if (opts.ledger?.runId) return runWithLedgerHeartbeat(opts, dispatchToRunner);
-  return dispatchToRunner(opts);
+  try {
+    if (opts.ledger?.runId) return runWithLedgerHeartbeat(opts, dispatchToRunner);
+    return dispatchToRunner(opts);
+  } finally {
+    if (worker) endCallsOfWorker(worker);
+  }
+}
+
+/** End what a worker's calls still run when its own run is over. Lazy, like the
+ *  rest of the harness the driver reaches: without it there were no calls. */
+function endCallsOfWorker(worker: string): void {
+  try {
+    const { endRunningCalls } = require(path.join(import.meta.dir, "..", "..", "harness", "lib", "runtime-calls.ts")) as typeof import("../../harness/lib/runtime-calls.ts");
+    const ended = endRunningCalls({ worker }, "the worker that asked for it ended first");
+    if (ended) console.error(`[driver] ended ${ended} call(s) to another runtime the worker left running`);
+  } catch (e) { console.error(`[driver] the worker's calls to other runtimes could not be checked: ${(e as Error)?.message ?? e}`); }
 }
 
 function dispatchToRunner(opts: RunHeadlessOpts): RunHeadlessResult {
@@ -3462,6 +3616,8 @@ export const __testables = {
   envelopeErrorMessage,
   TMP_FILE_PREFIXES,
   withCallOpts,
+  /** Stands in for the `agy --help` probe (null: probe again). */
+  setAgyTakesEffort: (value: boolean | null) => { agyEffortFlag = value; },
 };
 
 if (import.meta.main) {

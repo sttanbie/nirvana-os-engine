@@ -48,6 +48,7 @@ switch (cmd) {
   }
   case "glance": runScript(join(H, "glance.ts"), rest);
   case "route": runScript(join(H, "route.ts"), rest);
+  case "runtime-pick": runScript(join(H, "runtime-pick.ts"), rest);
   case "use-businesses": case "business": case "businesses":
     runScript(join(H, "route.ts"), [...rest, "--prefer", "business"]);
   case "use-squads": case "squad": case "squads":
@@ -58,6 +59,8 @@ switch (cmd) {
   case "evidence": runScript(join(H, "evidence.ts"), rest);
   case "intake": runScript(join(H, "intake.ts"), rest);
   case "media": runScript(join(H, "media.ts"), rest);
+  // The browser and the computer every worker has (agent-tools.ts), as bin/nrv does.
+  case "browser": case "computer": case "tools": runScript(join(H, "agent-tools.ts"), [cmd, ...rest]);
   case "watch": case "tail": runScript(join(H, "watch.ts"), rest);
   case "watch-fs": case "fswatch": runScript(join(H, "watch-fs.ts"), rest);
   case "index": runScript(join(H, "index.ts"), rest);
@@ -103,6 +106,8 @@ switch (cmd) {
   case "doctor": case "capability-doctor": {
     const sub = rest[0] ?? "system";
     if (["--capability", "capability"].includes(sub)) runScript(join(S, "capability-doctor.ts"), rest.slice(1));
+    // One short call to the quality judge on each runtime (harness/lib/judge-check.ts).
+    if (rest.includes("--judge")) runScript(join(H, "judge-check.ts"), rest.filter((a) => a !== "--judge"));
     runScript(join(H, "doctor-system.ts"), (sub === "--system" || sub === "system") ? rest.slice(1) : rest);
   }
   case "audit-where": runScript(join(H, "audit-where.ts"), rest);
@@ -113,11 +118,14 @@ switch (cmd) {
   case "run": case "autopilot": runScript(join(H, "dispatch.ts"), [...rest, "--exec"]);
   case "auto": runScript(join(H, "dispatch.ts"), [...rest, "--exec", "--auto"]);
   case "revise": runScript(join(H, "revise.ts"), rest);
+  case "versions": case "version-history": runScript(join(H, "versions.ts"), rest);
+  case "work": runScript(join(H, "work.ts"), rest);
   case "run-track": runScript(join(H, "run-track.ts"), rest);
   case "job": case "jobs": runScript(join(H, "job.ts"), rest);
   case "skill": case "skills": runScript(join(H, "skill.ts"), rest);
   case "schedule": case "schedules": runScript(join(H, "schedule.ts"), rest);
   case "mcp": runScript(join(H, "mcp.ts"), rest);
+  case "cloud": runScript(join(H, "cloud.ts"), rest);
   case "hosts": case "host": runScript(join(H, "hosts.ts"), rest);
   case "multi-target": case "mt": runScript(join(H, "multi-target.ts"), rest);
   case "supervisor": runScript(join(H, "supervisor.ts"), rest);
@@ -143,6 +151,7 @@ switch (cmd) {
   case "ask-person": runScript(join(H, "ask-person.ts"), rest);
   case "seat": runScript(join(H, "seat.ts"), rest);
   case "scaffold": runScript(join(S, "scaffold.ts"), rest);
+  case "link": runScript(join(S, "link.ts"), rest);
   case "schema": runScript(join(S, "schema.ts"), rest);
   case "exec": runScript(join(H, "exec.ts"), rest);
   case "muse-app": runScript(join(H, "muse-app.ts"), rest);

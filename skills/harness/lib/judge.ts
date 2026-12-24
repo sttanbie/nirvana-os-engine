@@ -20,14 +20,21 @@
 
 import type { RubricMeta } from "./rubric-selector.ts";
 import { resolveSetting } from "../../_shared/lib/settings.ts";
+import type { MediaRef } from "../../_shared/lib/media-ref.ts";
 
 /** The judge's call: answer-only, at the effort `quality_gate.judge_effort`
  *  names (`model` = the runtime's default, so no level is passed). A setting
- *  that cannot be read leaves the effort to the runtime. */
-function judgeCallOpts(): { answerOnly: true; effort?: string } {
+ *  that cannot be read leaves the effort to the runtime. `readFiles` are the
+ *  media files the judge is given by path: the driver lets it read those and
+ *  nothing more, where the runtime can say so. */
+export function judgeCallOpts(readFiles: string[] = []): { answerOnly: true; effort?: string; readFiles?: string[] } {
   let effort = "";
   try { effort = String(resolveSetting("quality_gate.judge_effort").value ?? ""); } catch { /* the runtime's default */ }
-  return effort && effort !== "model" ? { answerOnly: true, effort } : { answerOnly: true };
+  return {
+    answerOnly: true,
+    ...(effort && effort !== "model" ? { effort } : {}),
+    ...(readFiles.length ? { readFiles } : {}),
+  };
 }
 
 // Lazy-load audit + host-agent-driver because they're CommonJS / async respectively.
@@ -44,7 +51,7 @@ function audit() {
 }
 
 let _hostDriver: typeof import("../../_shared/lib/host-agent-driver.ts") | null = null;
-async function hostDriver() {
+export async function hostDriver() {
   if (_hostDriver) return _hostDriver;
   try {
     _hostDriver = await import("../../_shared/lib/host-agent-driver.ts");
@@ -63,15 +70,36 @@ async function firstInstalledRuntime(driverOverride?: unknown): Promise<string |
   } catch { return null; }
 }
 
+/** A setting the judge's runtime choice reads, "" when it cannot be read. */
+function runtimeSetting(key: "review.runtime" | "execution.default_runtime"): string {
+  try { return String(resolveSetting(key).value ?? "").trim(); } catch { return ""; }
+}
+
 /**
- * Judge runtime selection: the judge runs on the SESSION's runtime — the one
- * the user is working in, found by `detectSessionHost` (env markers, then the
- * process tree) — unless the user's runtime rules (USE_* / NOT_USE_* in .env,
- * via runtime-rules.ts decideRuntime) say otherwise for this brief. Returns
- * the preferred runtime slug, or null when there is no real signal (no rules
- * AND no detectable session host): null keeps the driver's PATH scan.
+ * The judge's runtime. In order, skipping a runtime that is not installed:
+ *
+ *  1. NIRVANA_AGENT_RUNTIME, the explicit runtime of the engine's one-shot
+ *     calls (the driver's detectHost reads the same variable).
+ *  2. With review.runtime `same`, the runtime of the run being judged: the
+ *     delivery pipeline hands it to the gate child as NIRVANA_RUNTIME.
+ *  3. A runtime the brief names, then the USE_* / NOT_USE_* rules for this
+ *     brief (runtime-rules.ts decideRuntime, fast mode).
+ *  4. What those fall back to, a NOT_USE_* rule that matches the brief moving
+ *     it: the session's runtime (`detectSessionHost`: env markers, then the
+ *     process tree), then execution.default_runtime, then the run's runtime.
+ *  5. null: the driver's PATH scan.
+ *
+ * The session comes before execution.default_runtime, as in resolveRunRuntime:
+ * that setting is the runtime used "when the session is not identified", and
+ * the run itself is resolved in that order. It used to stop at the session:
+ * a gate started by the desktop app finds no session, so the PATH scan picked
+ * the first CLI installed (claude) for a person working on antigravity-cli,
+ * which failed every judge call (2026-12-15).
+ *
+ * review.runtime `other` changes nothing here: it names another runtime for
+ * the solo review (solo-review.ts pickReviewRuntime), not for the judge.
  */
-async function resolveJudgePreferredRuntime(
+export async function resolveJudgePreferredRuntime(
   input: JudgeInput,
   opts: JudgeOpts,
   available: (runtime: string) => boolean,
@@ -83,14 +111,25 @@ async function resolveJudgePreferredRuntime(
     return null;
   }
   try {
+    // A name as it is written (`agy`, `claude`), canonical and installed, or null.
+    const installed = (name: unknown): string | null => {
+      const raw = String(name ?? "").trim();
+      if (!raw) return null;
+      const canonical = typeof rules_mod.canonicalRuntimeName === "function" ? String(rules_mod.canonicalRuntimeName(raw)) : raw;
+      return available(canonical) ? canonical : null;
+    };
+    const explicit = installed(process.env.NIRVANA_AGENT_RUNTIME);
+    if (explicit) return explicit;
+    const runRuntime = installed(process.env.NIRVANA_RUNTIME);
+    if (runRuntime && runtimeSetting("review.runtime") === "same") return runRuntime;
     const projectRoot = process.env.NIRVANA_PROJECT_ROOT || process.cwd();
     const rules = rules_mod.loadRuntimeRules(projectRoot);
     const detect = rules_mod.detectSessionHost ?? rules_mod.detectCurrentHost;
-    const currentHost = detect?.() ?? null;
-    if ((!rules || rules.length === 0) && !currentHost) return null;
-    // Without a session host the default is the first INSTALLED runtime, never
-    // a vendor literal; with none installed there is nothing to prefer.
-    const defaultRuntime = currentHost ?? (await firstInstalledRuntime(opts.__testDriver));
+    const signal = installed(detect?.() ?? null) ?? installed(runtimeSetting("execution.default_runtime")) ?? runRuntime;
+    if ((!rules || rules.length === 0) && !signal) return null;
+    // Without a signal the default is the first INSTALLED runtime, never a
+    // vendor literal; with none installed there is nothing to prefer.
+    const defaultRuntime = signal ?? (await firstInstalledRuntime(opts.__testDriver));
     if (!defaultRuntime) return null;
     const decision = rules_mod.decideRuntime({
       brief: input.brief ?? "",
@@ -101,9 +140,9 @@ async function resolveJudgePreferredRuntime(
       available,
     });
     if (!decision?.runtime) return null;
-    // A "default" decision with no session host is only the first installed
-    // runtime, not a signal: the driver's PATH scan decides instead.
-    if (decision.source === "default" && !currentHost) return null;
+    // A "default" decision with no signal is only the first installed runtime,
+    // the one the driver's PATH scan finds too; a veto that moved it is kept.
+    if (decision.source === "default" && !signal && decision.runtime === defaultRuntime) return null;
     return decision.runtime;
   } catch (e) {
     console.error(`[judge] runtime-rules consultation failed (${(e as Error)?.message ?? e}) — falling back to PATH-scan host detection.`);
@@ -113,7 +152,16 @@ async function resolveJudgePreferredRuntime(
 
 export interface JudgeInput {
   rubric: RubricMeta;
+  /** The text of a text deliverable, whole. Empty for a media file (`media`). */
   artifact: string;
+  /** A media or binary deliverable (image, video, audio, PDF, archive): the
+   *  judge is given its absolute path, type and size, and opens that one file
+   *  itself. Its bytes never travel in the prompt. */
+  media?: MediaRef;
+  /** Pictures of an HTML page as a browser shows it (page-shots.ts), by path:
+   *  given when the judgment includes looking. With an empty `artifact` the
+   *  judge only looks; with the text it does both. */
+  seen?: MediaRef[];
   artifact_kind?: string;
   brief?: string;
   context?: Record<string, unknown>;
@@ -153,8 +201,8 @@ export interface JudgeOutput {
 /**
  * The verdict, from the critique and the score. A deliverable fails when it has
  * a material defect (a `high` critique item) or scores below the rubric's
- * threshold; a score AT the threshold passes. Style, polish and nits are `low`
- * or `medium` items and reach the author as notes, never as a fail on their own.
+ * threshold; a score AT the threshold passes. Small slips are `low` items and
+ * reach the author as notes, never as a fail on their own; taste is no item.
  *
  * It used to be the model's own `verdict`, under a persona told to prefer
  * "fail" at the threshold: real text deliverables scoring exactly 70 against a
@@ -186,8 +234,30 @@ export function mostSevereVerdict(verdicts: readonly string[]): GateVerdictValue
   return worst;
 }
 
+/** What the judge may charge for, the same for every rubric, one file or a batch.
+ *  The rubrics used to score a format of their own (a hook in the first three
+ *  seconds, a call to action, captions, one H1, hero then social proof): work
+ *  that did exactly what the person asked was sent back until it looked like
+ *  every other delivery, and a raw log was failed for having no header. The
+ *  form of a deliverable is the person's, so it counts only when they asked. */
+export const SCOPE_LINES = [
+  `What you judge: whether the deliverable does what the brief asked, and whether`,
+  `what is in it is right and works. Nothing else.`,
+  `The form is not yours to judge. Format, length, structure, order, headings,`,
+  `opening, closing, tone, style, wording, punctuation, pacing, visual taste,`,
+  `captions, music, a call to action, a summary, a header or a legend belong to the`,
+  `person and to whoever did the work. Raise one only when the brief asks for it,`,
+  `and quote in the item the words that ask. When the brief does not ask, its`,
+  `absence, or a choice you would not have made, is not an item at any severity and`,
+  `never lowers a score.`,
+  `Never ask for a change that only makes the deliverable more like others of its`,
+  `type. When the brief carries the person's own words, they win over the rest of it.`,
+  `A file that only supports the delivery (a log, a raw output, a capture, notes) is`,
+  `judged on whether it is true, never on how it is presented.`,
+];
+
 /** How a critique item is graded: the same scale for one file or a batch. */
-const SEVERITY_LINES = [
+export const SEVERITY_LINES = [
   `Severity of each critique item:`,
   `- "high": a MATERIAL defect. A part the brief asked for is missing or unusable;`,
   `  a fact, number, name or citation is wrong or invented; the deliverable`,
@@ -197,13 +267,18 @@ const SEVERITY_LINES = [
   `  depends on; a size, length, duration or count the brief states (its`,
   `  "Measure:" lines, or the request's own words) is missed by more than about a`,
   `  fifth, counted in the deliverable itself, not in its notes or a rendered copy.`,
-  `- "medium": a real quality problem worth fixing that does not stop the`,
-  `  deliverable from doing its job.`,
-  `- "low": style, polish, wording, structure preferences, and anything a competent`,
-  `  editor would call a matter of taste.`,
+  `- "medium": a part of the request done only halfway, or something wrong that does`,
+  `  not stop the deliverable from doing its job.`,
+  `- "low": a small slip that is plainly wrong, such as a typo. A matter of taste is`,
+  `  not an item, not even a low one.`,
   `Not defects: professional defaults the executor declared as assumptions (for`,
   `example under an "## Assumptions" heading, in any language), anything the brief`,
   `did not ask for, and choices of method, format or length the brief left open.`,
+];
+
+/** The limit of a judge that reads files one by one. The judge of a whole work
+ *  (work-judge.ts) has the list of its files, and does not get this. */
+const CONTENT_ONLY_LINES = [
   // The judge reads a file's text. Asked for "the post saved as UTF-8 in the
   // workspace, its full path reported", it called a saved 71-word post
   // materially defective for not stating its own path (2026-11-25).
@@ -242,8 +317,8 @@ function verdictLines(threshold: string): string[] {
   return [
     `Verdict: "fail" only when there is at least one "high" item or the total score`,
     `is below the pass threshold (${threshold}); otherwise "pass". A score AT the`,
-    `threshold passes. Style, polish and nits never make the verdict fail on their`,
-    `own: list them as "low" items so they reach the author as notes.`,
+    `threshold passes. Small slips never make the verdict fail on their own: list them`,
+    `as "low" items so they reach the author as notes.`,
     `Score each criterion on what is there, and do not deduct twice for one problem.`,
   ];
 }
@@ -253,7 +328,9 @@ function buildPersona(rubric: RubricMeta): string {
     `You are the quality judge of an autonomous multi-agent system.`,
     `You apply ONE rubric: "${rubric.display_name}".`,
     `You decide whether the deliverable does what the brief asked, and you name`,
-    `what would make it better.`,
+    `what is missing, wrong or broken.`,
+    ``,
+    ...SCOPE_LINES,
     ``,
     `You MUST return ONLY a single JSON object matching the output schema below,`,
     `or the JSON schema the rubric declares at its end when it declares one. No`,
@@ -262,6 +339,7 @@ function buildPersona(rubric: RubricMeta): string {
     ...OUTPUT_SCHEMA_LINES,
     ``,
     ...SEVERITY_LINES,
+    ...CONTENT_ONLY_LINES,
     ``,
     ...verdictLines(String(rubric.pass_threshold)),
     ``,
@@ -277,12 +355,51 @@ function buildPersona(rubric: RubricMeta): string {
  *  cut: the artifact always travels whole. */
 export const JUDGE_LARGE_ARTIFACT_CHARS = 30_000;
 
+/** A media file as the judge reads it: where it is, what it is, how large. */
+export function mediaRefLines(ref: MediaRef): string[] {
+  return [`- path: ${ref.path}`, `- type: ${ref.type}`, `- size_bytes: ${ref.size_bytes}`];
+}
+
+/** The answer a judge gives when it cannot open a media file, instead of a
+ *  verdict made up from the brief. It is no verdict: the gate reports the file
+ *  as not assessed. */
+export const CANNOT_INSPECT = "cannot_inspect";
+
+/** The pictures of a page, as the judge is told to use them. */
+export function seenLines(seen: readonly MediaRef[]): string[] {
+  return [
+    `Pictures of this page as a browser shows it, top to bottom, first on a computer and then on a phone. Open each one at its path and judge what a visitor sees:`,
+    ...seen.map((ref) => `- ${ref.path} (${ref.type}, ${ref.size_bytes} bytes)`),
+    `Raise what is broken to the eye (text cut, covered or unreadable, parts on top of each other, an empty section, a picture that did not load) and what the brief asked to see and is not there. How you would have designed it is not an item.`,
+  ];
+}
+
 function buildUserMessage(input: JudgeInput): string {
   const briefBlock = input.brief ? `\n## Brief\n${input.brief}\n` : "";
   const kindBlock = input.artifact_kind ? `\n## Artifact kind\n${input.artifact_kind}\n` : "";
   const ctxBlock = input.context ? `\n## Context\n${JSON.stringify(input.context, null, 2)}\n` : "";
+  if (input.media) {
+    // The rule for every media file handed to a model: its path, never its
+    // bytes. Without the path the judge was handed an empty block, listed the
+    // delivery folder and audited every image in it, once per image.
+    return [
+      `## Artifact to evaluate (a media file, given by its path)`,
+      ...mediaRefLines(input.media),
+      ``,
+      `Its content is not in this message. Open the file at that path with your file-reading tool and judge what you see.`,
+      `Inspect ONLY that file: do not list its folder, and do not open, audit or compare any other file. The files beside it are judged on their own.`,
+      `If you cannot open a file of this type, do not guess from the brief: return {"${CANNOT_INSPECT}": "<why>"} instead of the verdict.`,
+      briefBlock,
+      kindBlock,
+      ctxBlock,
+      ``,
+      `## Your task`,
+      `Return the verdict JSON. No other text.`,
+    ].join("\n");
+  }
   return [
     `## Artifact to evaluate`,
+    ...(input.seen?.length ? [...seenLines(input.seen), ``] : []),
     // The whole artifact. This used to be `.slice(0, 30_000)` with a
     // `[…truncated…]` marker, which made the gate certify what it had not read:
     // `quality-gate.ts` hands over a file's full content, so a 300 KB report was
@@ -292,9 +409,7 @@ function buildUserMessage(input: JudgeInput): string {
     // because the verdict is believed. When an artifact is large enough to be
     // worth flagging, the size is stated below and on `judge_invoked`, and the
     // model is told to weigh coverage — never silently handed a fragment.
-    `\`\`\``,
-    input.artifact,
-    `\`\`\``,
+    ...(input.seen?.length && !input.artifact ? [] : [`\`\`\``, input.artifact, `\`\`\``]),
     input.artifact.length > JUDGE_LARGE_ARTIFACT_CHARS
       ? `\n> This artifact has ${input.artifact.length} characters, above ${JUDGE_LARGE_ARTIFACT_CHARS}. It was delivered WHOLE above: judge the whole, not only the beginning.\n`
       : ``,
@@ -311,6 +426,10 @@ function validateJudgeOutput(parsed: unknown, rubric: RubricMeta): { ok: true; d
   const errors: string[] = [];
   if (!parsed || typeof parsed !== "object") return { ok: false, errors: ["response_not_object"] };
   const o = parsed as Record<string, unknown>;
+  // The judge could not open the media file it was given: no verdict, and the
+  // reason says why instead of a list of missing fields.
+  const cannot = typeof o[CANNOT_INSPECT] === "string" ? String(o[CANNOT_INSPECT]).replace(/\s+/g, " ").trim() : "";
+  if (cannot && o.verdict === undefined) return { ok: false, errors: [`${CANNOT_INSPECT}: ${cannot.slice(0, 200)}`] };
   if (o.verdict !== "pass" && o.verdict !== "fail") errors.push("verdict_invalid");
   if (typeof o.total_score !== "number" || o.total_score < 0 || o.total_score > 100) errors.push("total_score_out_of_range");
   if (!Array.isArray(o.criteria_scores)) errors.push("criteria_scores_not_array");
@@ -346,7 +465,7 @@ function validateJudgeOutput(parsed: unknown, rubric: RubricMeta): { ok: true; d
   };
 }
 
-function extractJsonFromText(text: string): unknown | null {
+export function extractJsonFromText(text: string): unknown | null {
   // Strip markdown fences if any.
   let s = text.trim();
   s = s.replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/i, "");
@@ -401,6 +520,7 @@ export async function judge(input: JudgeInput, opts: JudgeOpts = {}): Promise<Ju
     artifact_chars: input.artifact.length,
     // So a verdict on a very large artifact can be told apart afterwards.
     artifact_large: input.artifact.length > JUDGE_LARGE_ARTIFACT_CHARS,
+    ...(input.media ? { media_type: input.media.type, media_bytes: input.media.size_bytes } : {}),
     pass_threshold: input.rubric.pass_threshold,
     target_model: input.rubric.target_model,
   }, {
@@ -428,8 +548,8 @@ export async function judge(input: JudgeInput, opts: JudgeOpts = {}): Promise<Ju
   const persona = buildPersona(input.rubric);
   const userMsg = buildUserMessage(input);
 
-  // The session's runtime judges, unless a USE_*/NOT_USE_* rule says otherwise
-  // for this brief; without a signal the driver keeps its PATH scan.
+  // The runtime resolveJudgePreferredRuntime names; without a signal the
+  // driver keeps its PATH scan.
   const available = (r: string): boolean => {
     try { return typeof driver.runtimeAvailable === "function" ? driver.runtimeAvailable(r as never) : true; }
     catch { return true; }
@@ -444,7 +564,7 @@ export async function judge(input: JudgeInput, opts: JudgeOpts = {}): Promise<Ju
     // a wall clock, and the verdict they produced was a runtime error.
     ...(typeof opts.timeoutMs === "number" ? { timeoutMs: opts.timeoutMs } : {}),
     ...(preferredHost ? { preferredHost } : {}),
-    ...judgeCallOpts(),
+    ...judgeCallOpts([...(input.media ? [input.media.path] : []), ...(input.seen ?? []).map((ref) => ref.path)]),
   });
 
   if ("error" in call) {
@@ -520,18 +640,30 @@ export async function judge(input: JudgeInput, opts: JudgeOpts = {}): Promise<Ju
 // its own (whole), and the files of one batch add up to at most
 // JUDGE_BATCH_MAX_CHARS, so a delivery larger than that takes more than one
 // batch rather than an excerpt of each file.
+//
+// Media files travel by path (JudgeInput.media), so their size on disk says
+// nothing about the prompt: they share a session in groups of at most
+// JUDGE_BATCH_MEDIA_FILES, since the judge opens each one. A book with forty
+// illustrations used to open forty sessions, one after the other.
 
 /** Above this a file is judged on its own, never inside a batch. */
 export const JUDGE_BATCH_FILE_MAX_CHARS = JUDGE_LARGE_ARTIFACT_CHARS;
 /** What the files of one batched call add up to, at most. */
 export const JUDGE_BATCH_MAX_CHARS = 120_000;
+/** Media files one batched call opens, at most. */
+export const JUDGE_BATCH_MEDIA_FILES = 5;
 
 export interface JudgeBatchItem {
   /** Short id the judge answers with ("F1"). */
   id: string;
   /** What the judge reads as the file's name (a path relative to the delivery). */
   label: string;
+  /** The text of a text file, whole; empty for a media file. */
   artifact: string;
+  /** A media file: given by its absolute path, type and size (JudgeInput.media). */
+  media?: MediaRef;
+  /** Pictures of an HTML page (JudgeInput.seen). */
+  seen?: MediaRef[];
   /** The rubrics this file is graded by (an HTML page: its content rubric and design). */
   rubrics: RubricMeta[];
 }
@@ -545,7 +677,10 @@ export interface JudgeBatchInput {
 }
 
 export type JudgeBatchResult =
-  | { ok: true; judge_runtime: string; verdicts: Map<string, Map<string, JudgeOutput>> }
+  /** `cannot_inspect`: the media files the judge said it could not open, by
+   *  file id, with its reason. They have no verdict, and judging them again on
+   *  their own would get the same answer. */
+  | { ok: true; judge_runtime: string; verdicts: Map<string, Map<string, JudgeOutput>>; cannot_inspect?: Map<string, string> }
   /** `unparseable`: the answer held no usable verdict, so the caller judges the
    *  files one by one. The other reasons say nothing would answer a second call. */
   | { ok: false; reason: "no_runtime" | "call_failed" | "unparseable"; error: string };
@@ -557,7 +692,9 @@ function buildBatchPersona(rubrics: RubricMeta[]): string {
     `rubric(s) it is graded by. Grade each file by its own rubric(s) alone, as if it`,
     `were the only file: a defect of one file never lowers the score of another.`,
     `You decide whether each deliverable does what the brief asked, and you name`,
-    `what would make it better.`,
+    `what is missing, wrong or broken.`,
+    ``,
+    ...SCOPE_LINES,
     ``,
     `You MUST return ONLY a single JSON object {"verdicts": [ ... ]} with one entry`,
     `per (file, rubric) pair listed under "Your task". Each entry is`,
@@ -568,6 +705,7 @@ function buildBatchPersona(rubrics: RubricMeta[]): string {
     ...OUTPUT_SCHEMA_LINES,
     ``,
     ...SEVERITY_LINES,
+    ...CONTENT_ONLY_LINES,
     ``,
     ...verdictLines("stated in the header of the rubric the entry applies"),
     ...rubrics.flatMap((r) => [
@@ -581,16 +719,28 @@ function buildBatchPersona(rubrics: RubricMeta[]): string {
 }
 
 function buildBatchUserMessage(input: JudgeBatchInput): string {
+  const media = input.items.some((it) => it.media);
+  const inline = (it: JudgeBatchItem) => !it.media && !(it.seen?.length && !it.artifact);
   return [
     ...(input.brief ? [`## Brief`, input.brief, ``] : []),
     `## Files to evaluate`,
-    `Each file is delivered WHOLE between its two markers.`,
+    // Said only when a media file is listed, so a text-only batch reads as it always did.
+    `Each ${media ? "text " : ""}file is delivered WHOLE between its two markers.`,
+    ...(media ? [
+      `A media file is not inline: it is given by its absolute path, type and size. Open the file at that path with your file-reading tool and judge what you see.`,
+      `Open ONLY the paths listed here: never list a folder, and never open, audit or compare a file that is not listed.`,
+      `If you cannot open one, do not guess from the brief: give its entry as {"file": "<file id>", "${CANNOT_INSPECT}": "<why>"}.`,
+    ] : []),
     ...input.items.flatMap((it) => [
       ``,
       `### File ${it.id}: ${it.label} (rubrics: ${it.rubrics.map((r) => r.name).join(", ")})`,
-      `<<<${it.id}`,
-      it.artifact,
-      `${it.id}>>>`,
+      ...(it.media ? [`Media file, given by its path:`, ...mediaRefLines(it.media)] : []),
+      ...(it.seen?.length ? seenLines(it.seen) : []),
+      ...(inline(it) ? [
+        `<<<${it.id}`,
+        it.artifact,
+        `${it.id}>>>`,
+      ] : []),
     ]),
     ``,
     `## Your task`,
@@ -602,8 +752,9 @@ function buildBatchUserMessage(input: JudgeBatchInput): string {
 
 /** The verdicts of a batched answer, by file id then rubric name. An entry that
  *  names no listed pair or fails the schema is dropped (its file is judged on
- *  its own); null when the answer holds no usable entry at all. */
-function parseBatchAnswer(text: string, items: JudgeBatchItem[]): Map<string, Map<string, JudgeOutput>> | null {
+ *  its own); null when the answer holds no usable entry at all. An entry that
+ *  says a listed media file could not be opened goes to `cannotInspect`. */
+function parseBatchAnswer(text: string, items: JudgeBatchItem[], cannotInspect?: Map<string, string>): Map<string, Map<string, JudgeOutput>> | null {
   const parsed = extractJsonFromText(text) as { verdicts?: unknown } | null;
   const list = parsed && Array.isArray(parsed.verdicts) ? parsed.verdicts : null;
   if (!list) return null;
@@ -612,6 +763,8 @@ function parseBatchAnswer(text: string, items: JudgeBatchItem[]): Map<string, Ma
   for (const entry of list as Record<string, unknown>[]) {
     const item = byId.get(String(entry?.file ?? "").trim());
     if (!item) continue;
+    const cannot = item.media && entry.verdict === undefined && typeof entry[CANNOT_INSPECT] === "string" ? String(entry[CANNOT_INSPECT]).replace(/\s+/g, " ").trim() : "";
+    if (cannot) { cannotInspect?.set(item.id, cannot.slice(0, 200)); continue; }
     const named = String(entry?.rubric ?? "").trim();
     const rubric = item.rubrics.find((r) => r.name === named) ?? (item.rubrics.length === 1 && !named ? item.rubrics[0] : undefined);
     if (!rubric) continue;
@@ -621,7 +774,7 @@ function parseBatchAnswer(text: string, items: JudgeBatchItem[]): Map<string, Ma
     verdicts.set(rubric.name, { ...v.data, verdict: ruleVerdict(v.data, rubric.pass_threshold), raw_response_chars: text.length });
     out.set(item.id, verdicts);
   }
-  return out.size ? out : null;
+  return out.size || cannotInspect?.size ? out : null;
 }
 
 /**
@@ -633,12 +786,14 @@ function parseBatchAnswer(text: string, items: JudgeBatchItem[]): Map<string, Ma
 export async function judgeBatch(input: JudgeBatchInput, opts: JudgeOpts = {}): Promise<JudgeBatchResult> {
   const rubrics = [...new Map(input.items.flatMap((it) => it.rubrics).map((r) => [r.name, r])).values()];
   const chars = input.items.reduce((n, it) => n + it.artifact.length, 0);
+  const media = input.items.flatMap((it) => [...(it.media ? [it.media.path] : []), ...(it.seen ?? []).map((ref) => ref.path)]);
   const ctx = { trace_id: input.trace_id, business_slug: input.business_slug, squad_name: input.squad_name };
   audit().emit("judge_invoked", {
     rubric_name: rubrics.map((r) => r.name).join("+"),
     artifact_chars: chars,
     artifact_large: false,
     batch_files: input.items.length,
+    ...(media.length ? { batch_media_files: media.length } : {}),
   }, ctx);
 
   if (opts.mock) {
@@ -656,11 +811,12 @@ export async function judgeBatch(input: JudgeBatchInput, opts: JudgeOpts = {}): 
   const call = await driver.callHostAgentAsync(buildBatchPersona(rubrics), buildBatchUserMessage(input), {
     ...(typeof opts.timeoutMs === "number" ? { timeoutMs: opts.timeoutMs } : {}),
     ...(preferredHost ? { preferredHost } : {}),
-    ...judgeCallOpts(),
+    ...judgeCallOpts(media),
   });
   if ("error" in call) return { ok: false, reason: "call_failed", error: call.error };
 
-  const verdicts = parseBatchAnswer(call.text, input.items);
+  const cannotInspect = new Map<string, string>();
+  const verdicts = parseBatchAnswer(call.text, input.items, cannotInspect);
   if (!verdicts) {
     audit().emit("critique_generated", { rubric_name: rubrics.map((r) => r.name).join("+"), schema_valid: false, schema_errors: ["batch_unparseable"], batch_files: input.items.length }, ctx);
     return { ok: false, reason: "unparseable", error: "the batched answer held no usable verdict" };
@@ -675,7 +831,10 @@ export async function judgeBatch(input: JudgeBatchInput, opts: JudgeOpts = {}): 
       }, ctx);
     }
   }
-  return { ok: true, judge_runtime: call.host, verdicts };
+  if (cannotInspect.size) {
+    audit().emit("critique_generated", { rubric_name: rubrics.map((r) => r.name).join("+"), schema_valid: false, schema_errors: [CANNOT_INSPECT], batch_files: input.items.length, cannot_inspect_files: cannotInspect.size, judge_runtime: call.host }, ctx);
+  }
+  return { ok: true, judge_runtime: call.host, verdicts, ...(cannotInspect.size ? { cannot_inspect: cannotInspect } : {}) };
 }
 
 export const __internal__ = { buildPersona, buildUserMessage, validateJudgeOutput, extractJsonFromText, buildBatchPersona, buildBatchUserMessage, parseBatchAnswer };

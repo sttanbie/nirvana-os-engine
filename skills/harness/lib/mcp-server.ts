@@ -24,18 +24,28 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { getJob, JOB_ID_RE, jobOutcome, listJobs, newJobId, openJobStore, refreshJob, type Job, type JobStatus } from "../../_shared/lib/job-store.ts";
 import { dispatchCallerRefusal } from "../../_shared/lib/dispatch-caller.ts";
+import { isLook } from "./harness-config.ts";
+import { WORK_NAME_RE } from "./work-record.ts";
+
+/** The ways the engine picks skills; `fill` and `top:N`, from before 0.19.42, still mean auto. */
+const SKILLS_MODE_RE = /^(auto|declared|off|fill|top:[1-5])$/;
 import { isSafeId } from "../../_shared/lib/run-id.ts";
 import { loadTeam, scopeLibrary, teamFileOf, teamHomeDir, TEAM_SLUG_RE } from "../../_shared/lib/team.ts";
 import { teamProjectFolder, writeTeamCost } from "../../_shared/lib/team-cost.ts";
 import { endJob, jobLogFile, jobLogTail, startDetachedJob } from "./job-launch.ts";
 import { APPROVAL_TIMEOUT_MIN, approvalsSkipped, approvalState, askApproval, askToolUse, botCaller, claimStart, grantedForCall, grantForCall, toolUseState, withoutBotEnv, type BotCaller } from "./bot-approval.ts";
 import { appendRunEvent } from "../../_shared/lib/run-events.ts";
+import { SEAT_SLUG } from "../../_shared/lib/run-seat.ts";
+import { RunMessageRefusal, sendRunMessage } from "../../_shared/lib/run-messages.ts";
+import { messageDelivery, runtimeOfJob } from "../../_shared/lib/run-message-delivery.ts";
 import { connectorLabel, connectorOfTool, connectorToolPrefix } from "../../_shared/lib/bot-connectors.ts";
 import { readBot } from "../../_shared/lib/nirvana-bots.ts";
 import { pidAlive } from "./run-ledger.ts";
+import { messageFolderOfJob } from "./run-session.ts";
 import { findSkill, isSourceSpec, listCatalog, materializeCatalogSkill, materializeSourceSkill, searchRegistry } from "../../_shared/lib/skill-catalog.ts";
 import * as os from "node:os";
-import { acceptLesson, isLessonId, LESSON_LEVELS, listLessons, rejectLesson, seatLessonsFile, type LessonLevel, type LessonStatus } from "./seat-lessons.ts";
+import { acceptLesson, entitiesOf, isLesson, isLessonId, LESSON_LEVELS, listLessons, rejectLesson, seatLessonsFile, type LessonLevel, type LessonStatus } from "./seat-lessons.ts";
+import { correctionsState } from "./lesson-digest.ts";
 
 export const PROTOCOL_MODERN = "2026-07-28";
 export const PROTOCOL_LEGACY = "2025-11-25";
@@ -65,13 +75,15 @@ export const SERVER_INSTRUCTIONS = [
   "Then `dispatch` starts the work as a background job and returns its job_id at once. The work goes on if this server stops.",
   `Wait with \`job_wait\` (it returns within ${TOOL_MAX_WAIT_S} s); while it says running, call it again with the same job_id. \`job_status\` shows where a job is, \`job_cancel\` ends it, \`job_list\` lists the newest.`,
   "`skill_search` and `skill_get` find and open Agent Skills from the person's catalog, without installing them; `dispatch` takes skills for a run.",
+  "A request that takes more than one dispatch is one work: give each the same `part_of`, then call `work_judge` once, when the last has ended. It judges every part together and sends each problem to the session that made it; a part alone is never reported as finished work.",
+  "Work still running is changed with `job_tell`: the worker reads the message at its next step, in the session it works in, and a brief rewritten with it is what the delivery is judged by. Do not wait for the end to ask for the change.",
   "A delivered project is changed with `revise` (project id and the change), never by editing its files yourself. `team_cost` totals what a team's project cost.",
-  "A revised run proposes lessons for the seats that worked on it: `lessons_list` shows them, and only the person decides with `lessons_accept` or `lessons_reject`.",
+  "The person's corrections hold lessons for later works: `lessons_list` shows the ones proposed, and only the person decides with `lessons_accept` or `lessons_reject`.",
 ].join(" ");
 
 // ── tools ────────────────────────────────────────────────────────────
 
-interface ToolDef {
+export interface ToolDef {
   name: string;
   title: string;
   description: string;
@@ -79,6 +91,7 @@ interface ToolDef {
   annotations: Record<string, boolean | string>;
 }
 
+const lookProp = { type: "string", enum: ["text", "visual", "full"], description: "Only when the person said how the work is to be checked: text reads it, visual looks at it (pages are pictured on a computer and on a phone), full does both. Without it, their settings decide. For a work of several parts it goes on `work_judge`." };
 const jobIdProp = { type: "string", description: "The job id that `dispatch` or `revise` returned, like job-20261128-190000-a1b2c3.", pattern: JOB_ID_RE.source };
 
 export const TOOLS: ToolDef[] = [
@@ -100,8 +113,10 @@ export const TOOLS: ToolDef[] = [
         slug: { type: "string", description: "squad: `<squad>:<capability id>` or `<squad>`; business: the business slug; auto: omit." },
         request: { type: "string", minLength: 1, description: "The request, verbatim, in the person's words." },
         outputs_root: { type: "string", description: "Optional folder where the deliverables go (relative to the server's folder or absolute). Without it the engine picks the project's outputs folder." },
-        skills: { type: "array", items: { type: "string", minLength: 1 }, maxItems: 10, description: "Optional Agent Skills for this run: catalog ids (`skill_search` lists them), owner/repo[/path], owner/repo#name or a folder. The worker reads them by path; nothing is installed in its runtime." },
-        skills_mode: { type: "string", pattern: "^(declared|fill|off|top:[1-5])$", description: "Optional: the engine's own skill pick for this run (declared, fill, top:N, off). Without it, the skills.select setting." },
+        part_of: { type: "string", pattern: WORK_NAME_RE.source, description: "The name of the larger work this dispatch is one part of, the same on each of its dispatches, like 20261001-acme-brand. Nothing judges the part alone: call `work_judge` with this name when the last part has ended." },
+        look: lookProp,
+        skills: { type: "array", items: { type: "string", minLength: 1 }, description: "Optional Agent Skills for this run: catalog ids (`skill_search` lists them), owner/repo[/path], owner/repo#name or a folder. The worker reads them by path; nothing is installed in its runtime." },
+        skills_mode: { type: "string", pattern: SKILLS_MODE_RE.source, description: "Optional: the engine's own skill pick for this run: auto (every skill the work needs), declared (only the listed ones) or off. Without it, the skills.select setting." },
       },
       required: ["target", "request"], additionalProperties: false,
     },
@@ -150,6 +165,21 @@ export const TOOLS: ToolDef[] = [
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
   {
+    name: "job_tell",
+    title: "Tell a running job something",
+    description: "Tell work that is still running something the person wants changed or added, so it changes course now instead of after it ends. The worker reads it at its next step, in the session it is working in (Claude Code, Codex and Antigravity; other runtimes not before the end, and the answer says so). When the change alters what is delivered or what it must prove, also pass the whole brief rewritten in `brief`: the delivery is judged by it. Same as `nrv job tell`.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        job_id: jobIdProp,
+        message: { type: "string", minLength: 1, description: "What should change, in the person's words, with what they settled about it." },
+        brief: { type: "string", description: "The whole brief rewritten, when what is delivered or its Done when changes. Left out, the brief stays as it was." },
+      },
+      required: ["job_id", "message"], additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
     name: "job_list",
     title: "List jobs",
     description: "The newest jobs of this computer, with their state and project id.",
@@ -172,8 +202,26 @@ export const TOOLS: ToolDef[] = [
       properties: {
         project: { type: "string", minLength: 1, description: "The project id of the delivery (job_status shows it)." },
         change: { type: "string", minLength: 1, description: "The change, in the person's words." },
+        seat: { type: "string", minLength: 1, description: "Only when the change is about what one member of the run did: its id in the run's `_TEAM.json`. The change starts as that member, and the run says so." },
+        skills: { type: "array", items: { type: "string", minLength: 1 }, description: "Optional Agent Skills this change needs besides the ones the delivery was made with, which come back on their own: as in `dispatch`." },
       },
       required: ["project", "change"], additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  {
+    name: "work_judge",
+    title: "Judge a finished work",
+    description: "Judge, once and together, every part of a work done in several dispatches (`dispatch` with part_of), when the last one has ended. Each problem goes back to the session that made it, and only what changed is judged again. Refuses while a part is missing, and says which. Starts a background job and returns its job_id; wait with `job_wait`. After a later `revise` of a part, call it again: it judges what changed. Same as `nrv work judge <work>`.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        work: { type: "string", pattern: WORK_NAME_RE.source, description: "The name given as part_of." },
+        request: { type: "string", description: "What the person asked for, verbatim and whole: the work is judged against it." },
+        look: lookProp,
+        drop: { type: "array", items: { type: "string", minLength: 1 }, maxItems: 20, description: "Optional parts to leave out of the work, by project id." },
+      },
+      required: ["work"], additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
@@ -194,8 +242,8 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "lessons_list",
-    title: "Lessons proposed from revisions",
-    description: "The lessons a revised run proposed for the seats that worked on it (rule, level, why, date, when it stops holding), pending by default. A pending lesson does nothing; an accepted one reaches its seat's prompt from the next run. Same as `nrv lessons list --json`.",
+    title: "Lessons found in the person's corrections",
+    description: "The rules found in the person's corrections to earlier works (rule, level, why, date, when it stops holding), pending by default. A pending lesson does nothing; an accepted one goes with the next runs of its business or squad. Also says how many corrections nobody has read yet: `nrv lessons digest` finds the rules in them, with one model call, when the person asks. Same as `nrv lessons list --json`.",
     inputSchema: {
       type: "object",
       properties: {
@@ -260,7 +308,7 @@ export const PERMISSION_TOOL: ToolDef = {
 /** The tools this server offers: a bot's runtime also gets the permission tool. */
 export const listedTools = (): ToolDef[] => (botCaller() ? [...TOOLS, PERMISSION_TOOL] : TOOLS);
 
-interface ToolResult { content: Array<{ type: "text"; text: string }>; structuredContent?: Record<string, unknown>; isError?: boolean }
+export interface ToolResult { content: Array<{ type: "text"; text: string }>; structuredContent?: Record<string, unknown>; isError?: boolean }
 
 const ok = (text: string, structured?: Record<string, unknown>): ToolResult => ({ content: [{ type: "text", text }], ...(structured ? { structuredContent: structured } : {}) });
 const toolError = (text: string, structured?: Record<string, unknown>): ToolResult => ({ ...ok(text, structured), isError: true });
@@ -303,6 +351,7 @@ function describeJob(job: Job): string {
     if (state === "delivered") lines.push("The delivery passed the gate; tell the person where the files are.");
     else if (state === "withheld") lines.push("The gate withheld the delivery after its corrections; the findings are in the outputs folder. Tell the person, or ask for a change with revise.");
     else if (state === "quota_wait") lines.push("A runtime's quota ran out; the run resumes after the reset named in _STATUS.json.");
+    else if (state === "no_changes_applied") lines.push("The revision changed no file, so the change it asked for was NOT applied and nothing was judged or delivered: the files are the earlier delivery's. Tell the person so, never that it was done; a revise again is the way to try it once more.");
   }
   if (job.project) lines.push(`Project id: ${job.project}`);
   if (job.outputs_dir) lines.push(`Outputs: ${job.outputs_dir}`);
@@ -355,7 +404,7 @@ async function earlyEnd(id: string, signal: AbortSignal): Promise<Job | null> {
 }
 
 /** Starts the job; for a bot, asks the person first (bot-approval.ts), unless the person turned approvals off. */
-async function startJob(kind: "dispatch" | "revise", script: string, args: string[], ctx: CallContext, label: string, request: string, id?: string): Promise<ToolResult> {
+async function startJob(kind: "dispatch" | "revise" | "work", script: string, args: string[], ctx: CallContext, label: string, request: string, id?: string): Promise<ToolResult> {
   const caller = botCaller();
   if (!caller) return launchJob(kind, script, args, ctx, label, id);
   if (approvalsSkipped()) {
@@ -443,13 +492,19 @@ async function toolPermissionPrompt(args: Record<string, unknown>, ctx: CallCont
   }
 }
 
-async function launchJob(kind: "dispatch" | "revise", script: string, args: string[], ctx: CallContext, label: string, id?: string, cwd: string = ctx.cwd, env?: NodeJS.ProcessEnv): Promise<ToolResult> {
+async function launchJob(kind: "dispatch" | "revise" | "work", script: string, args: string[], ctx: CallContext, label: string, id?: string, cwd: string = ctx.cwd, env?: NodeJS.ProcessEnv): Promise<ToolResult> {
   let db;
   try { db = store(); } catch (e) { return toolError(`The job store cannot be opened: ${(e as Error).message}. Run \`nrv doctor\` in a terminal.`); }
   const started = startDetachedJob(db, { id, script, args, command: [kind, ...args], cwd, ...(env ? { env } : {}) });
   if (!started.ok) return toolError(`The ${kind} could not be started in the background: ${started.error}`, jobSummary(started.job));
   const ended = await earlyEnd(started.job.id, ctx.signal);
-  if (ended && !(ended.status === "finished" && ended.state === "delivered")) {
+  // A revision that ended at once without changing a file did its work and applied nothing: that is what it says,
+  // not that it never started.
+  if (ended && ended.state === "no_changes_applied") {
+    return toolError([`The ${kind} ended without changing any file (${jobOutcome(ended).line}).`, describeJob(ended)].join("\n"), jobSummary(ended));
+  }
+  // Held by the gate is work done and held, not work that never started.
+  if (ended && !(ended.status === "finished" && (ended.exit_code === 0 || ended.state === "withheld"))) {
     return toolError([`The ${kind} stopped before it got to work (${jobOutcome(ended).line}).`, describeJob(ended), "Fix what the output says and call it again."].join("\n"), jobSummary(ended));
   }
   const job = ended ?? getJob(db, started.job.id)!;
@@ -491,9 +546,15 @@ async function toolDispatch(args: Record<string, unknown>, ctx: CallContext): Pr
   const specs = Array.isArray(args.skills) ? args.skills.map(v => String(v).trim()).filter(Boolean) : [];
   if (specs.some(v => v.startsWith("-") || v.includes(","))) return toolError("a skill is a catalog id or a source; it must not start with \"-\" or hold a comma.");
   const mode = typeof args.skills_mode === "string" && args.skills_mode.trim() ? args.skills_mode.trim() : "";
-  if (mode && !/^(declared|fill|off|top:[1-5])$/.test(mode)) return toolError("skills_mode is declared, fill, top:N (1 to 5) or off.");
+  if (mode && !SKILLS_MODE_RE.test(mode)) return toolError("skills_mode is auto, declared or off.");
   const skillFlags = [...specs.map(v => `--skill=${v}`), ...(mode ? [`--skills=${mode}`] : [])];
-  return startJob("dispatch", path.join(SCRIPTS, "dispatch.ts"), [...head, ...brief, "--exec", ...outputs, ...skillFlags], ctx, label, request, id);
+  const partOf = typeof args.part_of === "string" ? args.part_of.trim() : "";
+  if (partOf && !WORK_NAME_RE.test(partOf)) return toolError("part_of is the name of the work: letters, digits, '.', '_' and '-'.");
+  const look = typeof args.look === "string" ? args.look : "";
+  if (look && !isLook(look)) return toolError("look is text, visual or full.");
+  if (look && partOf) return toolError("One part is not judged alone: pass look to work_judge, when every part has ended.");
+  const judging = [...(partOf ? [`--part-of=${partOf}`] : []), ...(look ? [`--look=${look}`] : [])];
+  return startJob("dispatch", path.join(SCRIPTS, "dispatch.ts"), [...head, ...brief, "--exec", ...outputs, ...skillFlags, ...judging], ctx, label, request, id);
 }
 
 async function toolSkillSearch(args: Record<string, unknown>): Promise<ToolResult> {
@@ -544,7 +605,30 @@ async function toolRevise(args: Record<string, unknown>, ctx: CallContext): Prom
   if (!isSafeId(project)) return toolError(`project must be a project id (letters, digits, '.', '_', '-'), as job_status shows it (got "${project}").`);
   if (!change.trim()) return toolError("change is empty: say what to change, in the person's words.");
   if (change.startsWith("--")) return toolError("change must not start with \"--\" (it would be read as a flag): start it with a word.");
-  return startJob("revise", path.join(SCRIPTS, "revise.ts"), [project, change], ctx, `revision of ${project}`, change);
+  const specs = Array.isArray(args.skills) ? args.skills.map(v => String(v).trim()).filter(Boolean) : [];
+  if (specs.some(v => v.startsWith("-") || v.includes(","))) return toolError("a skill is a catalog id or a source; it must not start with \"-\" or hold a comma.");
+  const seat = typeof args.seat === "string" ? args.seat.trim() : "";
+  if (seat && !SEAT_SLUG.test(seat)) return toolError(`seat must be a member's id as the run's _TEAM.json has it (got "${seat}").`);
+  return startJob("revise", path.join(SCRIPTS, "revise.ts"), [project, change, ...(seat ? [`--seat=${seat}`] : []), ...specs.map(v => `--skill=${v}`)], ctx, `revision of ${project}`, change);
+}
+
+async function toolWorkJudge(args: Record<string, unknown>, ctx: CallContext): Promise<ToolResult> {
+  const work = typeof args.work === "string" ? args.work.trim() : "";
+  if (!WORK_NAME_RE.test(work)) return toolError(`work is the name given as part_of (got "${work}").`);
+  const look = typeof args.look === "string" ? args.look : "";
+  if (look && !isLook(look)) return toolError("look is text, visual or full.");
+  const drop = Array.isArray(args.drop) ? args.drop.map((v) => String(v).trim()).filter(Boolean) : [];
+  if (drop.some((v) => v.startsWith("-"))) return toolError("drop holds the project ids of parts.");
+  const id = newJobId();
+  const request = typeof args.request === "string" ? args.request : "";
+  const asked: string[] = [];
+  if (request.trim()) {
+    const file = jobLogFile(id).replace(/\.log$/, ".request.md");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, request, "utf8");
+    asked.push(`--request-file=${file}`);
+  }
+  return startJob("work", path.join(SCRIPTS, "work.ts"), ["judge", work, ...asked, ...(look ? [`--look=${look}`] : []), ...drop.map((d) => `--drop=${d}`)], ctx, `judgment of ${work}`, request, id);
 }
 
 async function toolJobWait(args: Record<string, unknown>, ctx: CallContext): Promise<ToolResult> {
@@ -587,6 +671,24 @@ function toolJobCancel(args: Record<string, unknown>): ToolResult {
   const r = endJob(store(), job);
   const after = r.job ?? job;
   return ok(`Job ${job.id} cancelled: its processes were ended${job.project ? ` and its run ${job.project} closed` : ""}. Files it already wrote stay where they are.`, jobSummary(after));
+}
+
+function toolJobTell(args: Record<string, unknown>): ToolResult {
+  const job = needJob(args);
+  if (isResult(job)) return job;
+  const text = typeof args.message === "string" ? args.message.trim() : "";
+  if (!text) return toolError("message is empty: say what should change.");
+  if (job.status !== "running") return toolError(`Job ${job.id} is not running (${jobOutcome(job).line}). A change to what it delivered is a revision: revise, with its project id.`);
+  const folder = messageFolderOfJob(job);
+  if (!folder) return toolError(`Job ${job.id} is running and has not opened its folder yet, so there is nowhere to leave the message: send it again in a few seconds.`);
+  const brief = typeof args.brief === "string" && args.brief.trim() ? args.brief : null;
+  try {
+    const sent = sendRunMessage(folder, { text, via: "mcp", brief, job: job.id });
+    const delivery = messageDelivery(runtimeOfJob({ ...job, run_dir: folder }));
+    return ok(`Sent to job ${job.id}${sent.brief ? ", with its brief rewritten: the delivery is judged by it now" : ""}. ${delivery.how}`, { job: jobSummary(job), message: sent, delivery });
+  } catch (e) {
+    return toolError(e instanceof RunMessageRefusal ? e.message : (e as Error).message);
+  }
 }
 
 function toolJobList(args: Record<string, unknown>): ToolResult {
@@ -646,11 +748,13 @@ function toolLessonsList(args: Record<string, unknown>): ToolResult {
   const status = typeof args.status === "string" ? args.status : "pending";
   if (!["pending", "accepted", "rejected", "all"].includes(status)) return toolError(`status is pending, accepted, rejected or all (got "${status}").`);
   const entity = typeof args.entity === "string" && args.entity.trim() ? args.entity.trim() : undefined;
-  const lessons = listLessons({ ...(status === "all" ? {} : { status: status as LessonStatus }), ...(entity ? { entity } : {}) });
-  const text = lessons.length
-    ? lessons.map((l) => `${l.id} [${l.status}] ${l.entity} · seat ${l.seat} (${l.level}): ${l.rule} Why: ${l.why}. Invalidated when: ${l.invalidated_when}.`).join("\n")
-    : `No ${status === "all" ? "" : `${status} `}lesson.`;
-  return ok(text, { lessons: lessons as unknown as Record<string, unknown>[] } as Record<string, unknown>);
+  const lessons = listLessons({ ...(status === "all" ? {} : { status: status as LessonStatus }), ...(entity ? { entity } : {}) }).filter(isLesson);
+  const left = correctionsState();
+  const unread = left.fresh ? `\n${left.fresh} correction(s) not read yet: nrv lessons digest looks for lessons in them (one model call).` : "";
+  const text = (lessons.length
+    ? lessons.map((l) => `${l.id} [${l.status}] ${entitiesOf(l).join(", ")} · seat ${l.seat} (${l.level}): ${l.rule} Why: ${l.why}. Invalidated when: ${l.invalidated_when}.`).join("\n")
+    : `No ${status === "all" ? "" : `${status} `}lesson.`) + unread;
+  return ok(text, { lessons: lessons as unknown as Record<string, unknown>[], corrections: left } as Record<string, unknown>);
 }
 
 /** Accept or reject: the person's decision. A bot's call is refused, never taken as one. */
@@ -666,7 +770,7 @@ function toolLessonDecide(action: "accept" | "reject", args: Record<string, unkn
       ? acceptLesson(id, { rule: text("rule"), why: text("why"), invalidated_when: text("invalidated_when"), ...(level ? { level: level as LessonLevel } : {}) })
       : rejectLesson(id);
     const file = seatLessonsFile(lesson.entity, lesson.seat);
-    return ok(action === "accept" ? `Accepted ${id}: the next run of ${lesson.entity} carries it for seat ${lesson.seat}.` : `Rejected ${id}.`, { lesson: lesson as unknown as Record<string, unknown>, file });
+    return ok(action === "accept" ? `Accepted ${id}: the next run of ${entitiesOf(lesson).join(", ")} carries it for seat ${lesson.seat}.` : `Rejected ${id}.`, { lesson: lesson as unknown as Record<string, unknown>, file });
   } catch (e) {
     return toolError((e as Error).message);
   }
@@ -681,8 +785,10 @@ export async function callTool(name: string, args: Record<string, unknown>, ctx:
     case "job_status": { const j = needJob(args); return isResult(j) ? j : ok(describeJob(j), jobSummary(j)); }
     case "job_wait": return toolJobWait(args, ctx);
     case "job_cancel": return toolJobCancel(args);
+    case "job_tell": return toolJobTell(args);
     case "job_list": return toolJobList(args);
     case "revise": return toolRevise(args, ctx);
+    case "work_judge": return toolWorkJudge(args, ctx);
     case "team_cost": return toolTeamCost(args, ctx);
     case "lessons_list": return toolLessonsList(args);
     case "lessons_accept": return toolLessonDecide("accept", args);
@@ -702,6 +808,14 @@ export interface ServerOptions {
   write?: (line: string) => void;
   cwd?: string;
   log?: (line: string) => void;
+  /** The tools of another door to the engine (lib/cloud), in place of the ones a host on this computer gets. */
+  door?: {
+    tools: ToolDef[];
+    call: (name: string, args: Record<string, unknown>, ctx: CallContext) => Promise<ToolResult>;
+    instructions: string;
+    /** Handshake versions answered with the one the client asked for, besides this server's own. */
+    legacyVersions?: readonly string[];
+  };
 }
 
 /** The protocol state of one stdio connection. `handleLine` takes one line of
@@ -710,6 +824,7 @@ export class McpServer {
   private write: (line: string) => void;
   private log: (line: string) => void;
   private cwd: string;
+  private door: ServerOptions["door"];
   private inflight = new Map<string, AbortController>();
   private pending = new Set<Promise<void>>();
   /** The legacy version an `initialize` negotiated, if one did. */
@@ -720,7 +835,10 @@ export class McpServer {
     this.write = opts.write ?? ((line) => { process.stdout.write(line + "\n"); });
     this.log = opts.log ?? ((line) => { process.stderr.write(`[nrv mcp] ${line}\n`); });
     this.cwd = opts.cwd ?? process.cwd();
+    this.door = opts.door;
   }
+
+  private tools(): ToolDef[] { return this.door?.tools ?? listedTools(); }
 
   private send(msg: Record<string, unknown>): void { this.write(JSON.stringify({ jsonrpc: "2.0", ...msg })); }
   private reply(id: Id, result: unknown): void { this.send({ id, result }); }
@@ -777,27 +895,28 @@ export class McpServer {
         // initialize is the legacy era. The legacy version this server speaks is
         // 2025-11-25; asked for another, it answers with that one (the client
         // decides whether it can go on), as the legacy lifecycle prescribes.
-        this.legacyVersion = PROTOCOL_LEGACY;
-        if (asked && asked !== PROTOCOL_LEGACY) this.log(`initialize asked for ${asked}; answering ${PROTOCOL_LEGACY}`);
-        this.reply(id, { protocolVersion: PROTOCOL_LEGACY, capabilities: { tools: { listChanged: false } }, serverInfo: this.serverInfo, instructions: SERVER_INSTRUCTIONS });
+        const version = this.door?.legacyVersions?.includes(asked) ? asked : PROTOCOL_LEGACY;
+        this.legacyVersion = version;
+        if (asked && asked !== version) this.log(`initialize asked for ${asked}; answering ${version}`);
+        this.reply(id, { protocolVersion: version, capabilities: { tools: { listChanged: false } }, serverInfo: this.serverInfo, instructions: this.door?.instructions ?? SERVER_INSTRUCTIONS });
         return;
       }
       case "server/discover":
         this.reply(id, {
           resultType: "complete", supportedVersions: SUPPORTED_VERSIONS, capabilities: { tools: {} },
-          _meta: { [META_SERVER_INFO]: this.serverInfo }, instructions: SERVER_INSTRUCTIONS, ttlMs: 3_600_000, cacheScope: "private",
+          _meta: { [META_SERVER_INFO]: this.serverInfo }, instructions: this.door?.instructions ?? SERVER_INSTRUCTIONS, ttlMs: 3_600_000, cacheScope: "private",
         });
         return;
       case "ping":
         this.reply(id, complete({}));
         return;
       case "tools/list":
-        this.reply(id, complete({ tools: listedTools(), ...(modern ? { ttlMs: 3_600_000, cacheScope: "private" } : {}) }));
+        this.reply(id, complete({ tools: this.tools(), ...(modern ? { ttlMs: 3_600_000, cacheScope: "private" } : {}) }));
         return;
       case "tools/call": {
         const name = typeof params?.name === "string" ? params.name : "";
-        if (!listedTools().some((t) => t.name === name)) {
-          this.fail(id, { code: -32602, message: `Unknown tool "${name}". tools/list names them: ${listedTools().map((t) => t.name).join(", ")}` });
+        if (!this.tools().some((t) => t.name === name)) {
+          this.fail(id, { code: -32602, message: `Unknown tool "${name}". tools/list names them: ${this.tools().map((t) => t.name).join(", ")}` });
           return;
         }
         const args = params?.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments) ? params.arguments : {};
@@ -816,7 +935,7 @@ export class McpServer {
         };
         try {
           let result: ToolResult;
-          try { result = await callTool(name, args, ctx); }
+          try { result = await (this.door?.call ?? callTool)(name, args, ctx); }
           catch (e) {
             if (e instanceof CallCancelled) throw e;
             this.log(`${name}: ${(e as Error)?.stack ?? e}`);

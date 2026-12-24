@@ -14,6 +14,7 @@ import * as os from "node:os";
 import yaml from "yaml";
 import { paths } from "../../../_shared/lib/bun-helpers.ts";
 import { resolveScope, enumerate } from "../../../_shared/lib/scope.ts";
+import { entryFolder, isOutside } from "../../../_shared/lib/library-links.js";
 import { readFrontmatter } from "../../../_shared/lib/frontmatter-edit.ts";
 import * as orgChartEditor from "./org-chart-editor.ts";
 import * as employeeFrontmatterEditor from "./employee-frontmatter-editor.ts";
@@ -84,6 +85,10 @@ export function getScope(): ScopeSnapshot {
   };
 }
 
+/** What a listing says of an item reached by a link, and that it is kept outside the computer's library when it is. */
+const linkOf = (item: { dir: string; link?: string }, library: string): { linked?: true; outside?: true } =>
+  item.link ? { linked: true, ...(isOutside(item.dir, library) ? { outside: true as const } : {}) } : {};
+
 function readJson<T = any>(p: string, fallback: T): T {
   try { return JSON.parse(fs.readFileSync(p, "utf8")); } catch { return fallback; }
 }
@@ -97,6 +102,7 @@ export function listSquads() {
     return {
       slug: e.slug,
       source: e.source,
+      ...linkOf(e, paths.SQUADS_DIR),
       dir: e.dir,
       version: meta.version ?? "?",
       protocol: meta.protocol ?? "?",
@@ -165,6 +171,7 @@ export function getSquadDetail(slug: string) {
   return {
     slug,
     source: match.source,
+    ...linkOf(match, paths.SQUADS_DIR),
     dir: match.dir,
     meta: {
       version: meta.version ?? "?",
@@ -195,6 +202,7 @@ export function listBusinesses() {
     return {
       slug: e.slug,
       source: e.source,
+      ...linkOf(e, paths.BUSINESSES_DIR),
       dir: e.dir,
       version: meta.version ?? "?",
       domains: meta.domains ?? [],
@@ -243,6 +251,7 @@ export function getBusinessDetail(slug: string) {
   return {
     slug,
     source: match.source,
+    ...linkOf(match, paths.BUSINESSES_DIR),
     dir: match.dir,
     meta,
     manifest_path: manifestPath,
@@ -869,7 +878,7 @@ const LOCALE_VARIANT_RE = /\.[a-z]{2}(-[A-Z]{2})?\.md$/;
 
 export function listMindClones() {
   const scope = resolveScope();
-  const out: Array<{ slug: string; category: string; source: string; dir: string; format: "flat" | "canonical" }> = [];
+  const out: Array<{ slug: string; category: string; source: string; dir: string; format: "flat" | "canonical"; linked?: true; outside?: true }> = [];
   const seen = new Set<string>();
   const isCanonicalCloneDir = (p: string): boolean => {
     return fs.existsSync(path.join(p, "MANIFEST.yaml"))
@@ -898,7 +907,8 @@ export function listMindClones() {
         const key = `_root/${top}`;
         if (!seen.has(key)) {
           seen.add(key);
-          out.push({ slug: top, category: "_root", source, dir: topPath, format: "canonical" });
+          const { dir = topPath, link } = entryFolder(topPath) ?? {};
+          out.push({ slug: top, category: "_root", source, dir, format: "canonical", ...linkOf({ dir, link }, paths.DNA_LIBRARY) });
         }
         continue;
       }
@@ -1086,8 +1096,8 @@ export function getMindClone(category: string, slug: string, locale?: string, op
     const base = baseFor(root);
 
     // 1. CANONICAL format: <base>/<slug>/{agent,dna,playbooks,dossiers,memory,…}
-    const canonicalDir = path.join(base, slug);
-    if (fs.existsSync(canonicalDir) && fs.statSync(canonicalDir).isDirectory()) {
+    const canonicalDir = entryFolder(path.join(base, slug))?.dir;
+    if (canonicalDir) {
       const tree = walkMindCloneFiles(canonicalDir);
       if (tree.length === 0) continue;
 

@@ -25,6 +25,7 @@ import {
 } from "../lib/work-brief.ts";
 import { ensureDir } from "../../_shared/lib/ensure-dir.ts";
 import { resolveSetting } from "../../_shared/lib/settings.ts";
+import { callAdvice, callProblems } from "../lib/runtime-calls.ts";
 import {
   activeSkeleton, engineTemplate, findTemplate, listTemplates, resolveActiveTemplate, templateDirs,
   templateProblems, templatesProjectRoot, TEMPLATE_NAME, unknownTemplateMessage, type BriefTemplate,
@@ -46,7 +47,7 @@ function settingProblems(text: string, criteria: Criterion[]): string[] {
   if (resolveSetting("execution.visual_checks").value) return [];
   const out = criteria
     .filter((c) => VISUAL_EVIDENCE.test(c.description))
-    .map((c) => `"Done when" ${c.id} asks for visual evidence, but execution.visual_checks is off: workers take no screenshots and drive no GUI, so the gate cannot pass it. Drop it, or turn the setting on (nrv config set execution.visual_checks true --project) if the user asked for visual review.`);
+    .map((c) => `"Done when" ${c.id} asks for visual evidence, but execution.visual_checks is off: workers take no screenshots and drive no GUI, so the gate cannot pass it. Drop it. If the user asked for the work to be looked at, pass --look visual (or full) to the dispatch, or to nrv work judge when the work has several parts: the judge looks at it once, at the end.`);
   if (/visual_checks/.test(text)) out.push("The brief mentions execution.visual_checks: a brief does not change settings. Remove the mention; if the user asked, change the setting with nrv config set.");
   return out;
 }
@@ -157,7 +158,8 @@ switch (sub) {
     const against: BriefTemplate = parsed.format === "none" || parsed.format === active.template.format
       ? active.template
       : engineTemplate(parsed.format === "labels" ? "slim" : "standard");
-    const problems = [...briefProblems(parsed, against.required)];
+    // Spelled in the template's format: the skeleton shown beside them is that template's.
+    const problems = [...briefProblems(parsed, against.required, against.format)];
     if (parsed.format === "labels" && parsed.sections.Request !== undefined && !requestFile(text, { briefFile: file })) {
       const v = parsed.sections.Request.trim();
       problems.push(requestLooksLikePath(v)
@@ -167,7 +169,7 @@ switch (sub) {
     const session = briefSession(text);
     if (session?.kind === "invalid") problems.push(`Session: "${session.raw}" is not "new" or "continue <project>".`);
     const criteria = doneWhenCriteria(text);
-    problems.push(...settingProblems(text, criteria));
+    problems.push(...settingProblems(text, criteria), ...callProblems(text), ...callAdvice(text));
     if (has("--json")) console.log(JSON.stringify({ ok: problems.length === 0, template: against.name, format: parsed.format, problems, criteria }, null, 2));
     else if (problems.length) for (const p of problems) console.error(p);
     else console.log(`brief ok (${against.name}): ${criteria.length} "Done when" criteria (${criteria.filter((c) => c.blocking).length} blocking)`);

@@ -119,13 +119,17 @@ A part of the work that is a capability of an installed squad is handed to the
 engine, and the member does not do it again:
 
 ```
-nrv dispatch --squad=<squad>:<capability id> "<the part>" --exec --outputs-root <project folder>/<area>/<squad>
+nrv dispatch --squad=<squad>:<capability id> "<the part>" --exec --part-of <the project folder's name> --outputs-root <project folder>/<area>/<squad>
 ```
 
 That run is the same as a direct dispatch of the part: the explicit capability
 skips the router, the squad's program checks run and their findings go back to
-its worker, the gate decides, the files are sealed (`_SEAL.json`) and the
-whole chain is one audit trace, named by the project id the command prints. The
+its worker, the files are sealed (`_SEAL.json`) and the whole chain is one audit
+trace, named by the project id the command prints. `--part-of` makes it a part of
+the project's work, so no judge looks at it alone: once every part has ended, the
+orchestrator runs `nrv work judge <the project folder's name> --request-file
+<project folder>/brief.md`, which judges all the squads' parts together and sends
+each problem to the session that made it. The
 member reads `_STATUS.json` in that folder and answers with the folder, the
 state and the project id; the orchestrator lists each such part in
 `delivery.md`. A correction is `nrv revise <project id>`.
@@ -179,7 +183,7 @@ the `--squad=<squad>:<capability id>` command to use instead. A member's
 is told to run `nrv` from its workspace; a member that changes folder first, or
 a Claude Code subagent (which has no host marker), is still bound only by its
 instructions, and below that by the `solo` worker a business dispatch is,
-which opens nothing.
+which opens no team.
 
 Proof: `harness/tests/team-delivery.e2e.test.ts` runs the command a member is
 told, from the team's project folder with a host agent's environment and a
@@ -305,12 +309,13 @@ own folder, `nrv team sync` picks Orca without `--host`.
 The orchestrator's last step, written in its instructions since 0.18.10, is
 `nrv team finish --team <slug> <project folder>`. It refuses, exit 1, when
 `delivery.md` is missing, lists no file, or lists a file that does not exist,
-and names each missing one; nothing is sent then. Otherwise it runs the cost of
+and names each missing one, and when the squads' parts of the project were not
+judged together yet (§3a); nothing is sent then. Otherwise it runs the cost of
 §4c (`_COST.json`, `x_team_cost`) and tells the person:
 
 - a desktop notification, through the same path as a dispatch's finish notice
-  (`osascript` on macOS, `notify-send` on Linux, a PowerShell notice on
-  Windows; off when `notify.on_finish` is false);
+  (Nirvana's own notice on macOS, where a click opens the folder, `notify-send`
+  on Linux, a PowerShell notice on Windows; off when `notify.on_finish` is false);
 - `hermes send --to <target>` when `notify.hermes` names one, with the text on
   stdin, so no shell reads it; it needs no model and no running gateway;
 - a run of the OpenBot routine `notify.openbot` names, through the Local

@@ -12,6 +12,8 @@
 //   bun quality-gate.ts <artifact_path> --auto                   # explicit auto
 //   bun quality-gate.ts <artifact_path> --offline                # skip LLM rubrics
 //   bun quality-gate.ts --batch --with-revisions <artifact>...   # one judge session, many files
+//     --look=visual|full   the judge also gets pictures of each HTML page
+//                          (visual: the pictures without the page's text)
 //
 // Exit codes:
 //   0 = PASS (all selected rubrics passed), or NOT_ASSESSED: the judge was
@@ -28,6 +30,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
 import { quotaStop } from "../lib/quota-detector.ts";
+import { isMediaOrBinary, mediaRef, type MediaRef } from "../../_shared/lib/media-ref.ts";
+import { shootPages } from "../lib/page-shots.ts";
 
 export type RubricResult = {
   name: string;
@@ -70,10 +74,16 @@ export type Unassessed = { rubric?: string; reason: string };
 
 /** A passing verdict whose judge could not grade some rubric becomes
  *  NOT_ASSESSED (fail > not assessed > pass), with the reasons and the status
- *  the heuristic or judged rubrics gave. Any other verdict is returned as is. */
+ *  the heuristic or judged rubrics gave. A heuristic verdict that is not a pass
+ *  keeps its status and carries the same reasons as `judge_no_verdict`: the
+ *  heuristics decided in the judge's place, with rubrics that do not read the
+ *  brief, and whoever reads the verdict must know that. Any other verdict is
+ *  returned as is. */
 export function withUnassessed(v: GateVerdict, unassessed: readonly Unassessed[]): GateVerdict {
-  if (v.status !== "PASS" || !unassessed.length) return v;
-  return { ...v, status: "NOT_ASSESSED", not_assessed: { reasons: unassessed.map(u => (u.rubric ? `${u.rubric}: ${u.reason}` : u.reason).replace(/\s+/g, " ").slice(0, 300)), heuristic_status: v.status } };
+  if (!unassessed.length) return v;
+  const reasons = unassessed.map(u => (u.rubric ? `${u.rubric}: ${u.reason}` : u.reason).replace(/\s+/g, " ").slice(0, 300));
+  if (v.status === "PASS") return { ...v, status: "NOT_ASSESSED", not_assessed: { reasons, heuristic_status: v.status } };
+  return v.mode === "heuristic" ? { ...v, judge_no_verdict: { reasons } } : v;
 }
 
 /** The audit event of a file's verdict. */
@@ -234,6 +244,9 @@ interface JudgeContext {
   produces: string[];
   maxRev: number;
   brief?: string;
+  /** --look: an HTML page reaches the judge as pictures (visual), or as its
+   *  text and pictures (full). Absent: as text. */
+  look?: "visual" | "full";
   selector: SelectorMod;
   judgeMod: JudgeMod;
 }
@@ -248,11 +261,13 @@ async function judgeContext(args: string[]): Promise<JudgeContext | null> {
   const briefFileArg = args.find(a => a.startsWith("--brief-file="))?.slice("--brief-file=".length);
   let brief: string | undefined;
   if (briefFileArg) { try { brief = fs.readFileSync(briefFileArg, "utf8").trim() || undefined; } catch { brief = undefined; } }
+  const lookArg = args.find(a => a.startsWith("--look="))?.slice("--look=".length);
+  const look = lookArg === "visual" || lookArg === "full" ? lookArg : undefined;
   try {
     const selector = await import("../lib/rubric-selector.ts");
     await import("../lib/revision-dispatch.ts");
     const judgeMod = await import("../lib/judge.ts");
-    return { produces, maxRev, brief, selector, judgeMod };
+    return { produces, maxRev, brief, look, selector, judgeMod };
   } catch (e: any) {
     console.error(`--with-revisions unavailable (${e.message}); falling back to heuristic rubrics.`);
     return null;
@@ -272,6 +287,24 @@ function judgeRubricsFor(ctx: JudgeContext, artifact: string): Rubric[] {
     console.error(`No ${ext} rubric matches produces=[${ctx.produces.join(",")}]; using ${rubricNames[0]}, the one the extension implies.`);
   }
   return rubricNames.map((name) => ctx.selector.getRubric(name)).filter((r): r is Rubric => !!r);
+}
+
+/** What each rubric of a file is judged by. A page's last rubric is the one of
+ *  what is seen: the pictures are its, and a judgment that only looks keeps it alone. */
+const onlyLooked = (ctx: JudgeContext, rubrics: Rubric[], seen?: MediaRef[]): Rubric[] => (seen?.length && ctx.look === "visual" ? rubrics.slice(-1) : rubrics);
+
+/** The pictures of the HTML pages among `files`, for a judgment that looks. A
+ *  page with none (no browser here) is judged by its text, and said so. */
+async function picturesOf(ctx: JudgeContext, files: string[]): Promise<Map<string, MediaRef[]>> {
+  const seen = new Map<string, MediaRef[]>();
+  const pages = ctx.look ? files.filter(f => path.extname(f).toLowerCase() === ".html") : [];
+  if (!pages.length) return seen;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nrv-shots-"));
+  process.on("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
+  const { shots, missing } = await shootPages(pages, dir);
+  if (missing) console.error(`[gate] pages judged without pictures: ${missing}.`);
+  for (const [file, taken] of shots) seen.set(file, taken.flatMap(t => mediaRef(t) ?? []));
+  return seen;
 }
 
 /** The gate verdict of a judged file, from its judge verdicts (one per judge
@@ -396,10 +429,16 @@ export async function decisionVerdict(
   return { pass, score: Math.round((q.score / 4) * 100) / 100, meets, level: q.score, confidence: q.confidence, provider: r.provider };
 }
 
-const BINARY_EXTS = [".png", ".jpg", ".jpeg", ".webp", ".pdf"];
-
+/** The text a rubric and the judge read. A media or binary file (an image, a
+ *  video, an audio file, a PDF, an archive, or a file of an unknown extension
+ *  whose bytes are not UTF-8 text) has none: its bytes are never read into a
+ *  prompt. The judge gets its path,
+ *  type and size instead (media-ref.ts mediaRef), and the heuristic rubrics of
+ *  such a file read it from disk themselves. Only images and PDFs used to be
+ *  told apart, and they reached the judge as an empty block with no path; a
+ *  video or an audio file was read as UTF-8 and its bytes went into the prompt. */
 function readArtifact(artifact: string): string {
-  return BINARY_EXTS.includes(path.extname(artifact).toLowerCase()) ? "" : fs.readFileSync(artifact, "utf8");
+  return isMediaOrBinary(artifact) ? "" : fs.readFileSync(artifact, "utf8");
 }
 
 /** The exit code of a judged file, or the heuristic fallback with the reasons
@@ -409,8 +448,8 @@ type JudgedRun = number | { fallback: Unassessed[] };
 async function runWithRevisions(artifact: string, content: string, args: string[]): Promise<JudgedRun> {
   const ctx = await judgeContext(args);
   if (!ctx) return { fallback: [{ reason: "the judge could not be loaded" }] };
-  const rubrics = judgeRubricsFor(ctx, artifact);
-  if (!rubrics.length) {
+  const matching = judgeRubricsFor(ctx, artifact);
+  if (!matching.length) {
     console.error(`No .md rubric resolvable; falling back to heuristics.`);
     return { fallback: [{ reason: "no judge rubric resolves for this file" }] };
   }
@@ -421,9 +460,13 @@ async function runWithRevisions(artifact: string, content: string, args: string[
   // this can pass a real ReviseFn that re-dispatches.
   const verdicts: Array<{ rubric: Rubric; result: JudgeVerdict }> = [];
   const unassessed: Unassessed[] = [];
+  // A media file goes to the judge as its path, type and size, never its bytes.
+  const media = mediaRef(artifact);
+  const seen = (await picturesOf(ctx, [artifact])).get(artifact);
+  const rubrics = onlyLooked(ctx, matching, seen);
   for (const rubric of rubrics) {
     const result = await ctx.judgeMod.judge(
-      { rubric, artifact: content, brief: ctx.brief, trace_id: process.env.NIRVANA_TRACE_ID || undefined,
+      { rubric, artifact: seen?.length && ctx.look === "visual" ? "" : content, ...(media ? { media } : {}), ...(seen?.length && rubric === rubrics.at(-1) ? { seen } : {}), brief: ctx.brief, trace_id: process.env.NIRVANA_TRACE_ID || undefined,
         business_slug: process.env.NIRVANA_BUSINESS_SLUG || undefined },
     );
     if (result.schema_valid) { verdicts.push({ rubric, result }); continue; }
@@ -503,11 +546,16 @@ async function runBatch(artifacts: string[], args: string[]): Promise<GateBatchO
     if (up === common) break;
     common = up;
   }
-  const items: Array<{ id: string; label: string; artifact: string; rubrics: Rubric[]; file: string }> = [];
+  // A media file is given to the judge by its absolute path (it opens the file);
+  // the label stays the short name the judge answers about.
+  const pictures = await picturesOf(ctx, artifacts);
+  const items: Array<{ id: string; label: string; artifact: string; media?: MediaRef; seen?: MediaRef[]; rubrics: Rubric[]; file: string }> = [];
   for (const a of artifacts) {
     const rubrics = judgeRubricsFor(ctx, a);
     if (!rubrics.length) { await heuristic(a, [{ reason: "no judge rubric resolves for this file" }]); continue; }
-    items.push({ id: `F${items.length + 1}`, label: path.relative(common, path.resolve(a)).replace(/\\/g, "/"), artifact: readArtifact(a), rubrics, file: a });
+    const media = mediaRef(a);
+    const seen = pictures.get(a);
+    items.push({ id: `F${items.length + 1}`, label: path.relative(common, path.resolve(a)).replace(/\\/g, "/"), artifact: media || (seen?.length && ctx.look === "visual") ? "" : readArtifact(a), ...(media ? { media } : {}), ...(seen?.length ? { seen } : {}), rubrics: onlyLooked(ctx, rubrics, seen), file: a });
   }
   if (!items.length) return out;
 
@@ -528,16 +576,24 @@ async function runBatch(artifacts: string[], args: string[]): Promise<GateBatchO
       else await heuristic(it.file, [{ reason: `the judge gave no verdict (${res.reason}: ${res.error})` }]);
       continue;
     }
+    // The judge could not open this media file: asking it again alone would
+    // get the same answer, so the heuristics decide and say why.
+    const cannot = res.cannot_inspect?.get(it.id);
+    if (cannot) { await heuristic(it.file, [{ reason: `the judge could not open the file (${cannot})` }]); continue; }
     const got = res.verdicts.get(it.id);
     const verdicts = it.rubrics.flatMap(rubric => { const result = got?.get(rubric.name); return result ? [{ rubric, result }] : []; });
     if (verdicts.length !== it.rubrics.length) { out.unjudged.push(it.file); continue; }
-    out.verdicts[it.file] = await judgedVerdict(it.file, it.artifact, verdicts, ctx.maxRev);
+    out.verdicts[it.file] = await judgedVerdict(it.file, it.artifact || readArtifact(it.file), verdicts, ctx.maxRev);
   }
   return out;
 }
 
-/** The heuristic rubrics of a file when none are named on the command line. */
+/** The heuristic rubrics of a file when none are named on the command line. A
+ *  media or binary file of an extension the gate does not know (a video, an
+ *  audio file, an archive) gets none: the default rubrics read text, and such a
+ *  file has none to read (readArtifact), so they would call it a stub. */
 function defaultRubrics(artifact: string): string[] {
+  if (!GATEABLE_EXTS.has(path.extname(artifact).toLowerCase()) && isMediaOrBinary(artifact)) return [];
   const rubrics = rubricsForExt(path.extname(artifact));
   // The _SUMMARY handoff gets the WARNING-only context-budget check.
   if (path.basename(artifact) === "_SUMMARY.md" && !rubrics.includes("summary-bounds")) rubrics.push("summary-bounds");
@@ -587,6 +643,7 @@ async function heuristicVerdict(artifact: string, rubrics: string[], offline: bo
       score_avg: verdict.score,
       failed_rubrics: results.filter(r => !r.passed && !r.skipped).map(r => r.name),
       ...(verdict.not_assessed ? { not_assessed: verdict.not_assessed } : {}),
+      ...(verdict.judge_no_verdict ? { judge_no_verdict: verdict.judge_no_verdict } : {}),
     };
     const _stamp = require(path.join(SKILLS_ROOT, "_shared/lib/audit-provenance.ts")).stamp;
     fs.appendFileSync(path.join(dir, "audit.jsonl"), JSON.stringify(_stamp(event)) + "\n");

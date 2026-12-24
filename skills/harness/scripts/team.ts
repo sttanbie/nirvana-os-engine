@@ -36,6 +36,8 @@ import { runOpenBotRoutine } from "../../_shared/lib/openbot-call.ts";
 import { orcaBotAt } from "../../_shared/lib/orca-bots.ts";
 import { orcaTeamStatus, readOrcaOffers, recordOrcaOffers, releaseOrcaTeam, syncOrcaTeam } from "../../_shared/lib/orca-team.ts";
 import { showNotice } from "../lib/finish-notice.ts";
+import { findWork, judgedSince } from "../lib/work-record.ts";
+import { resolveProjectRoot } from "../../_shared/lib/project-root.js";
 
 const USAGE = [
   "usage: nrv team <command> [--team <slug> | --dir <folder>]",
@@ -381,6 +383,15 @@ async function finish(project: string | undefined): Promise<void> {
     console.error("Write them, or correct their paths in delivery.md, then run this again.");
     process.exit(EXIT.FAILURES);
   }
+  // The squads' parts of the project are judged together, once, before it is delivered.
+  const work = path.basename(folder);
+  const judgment = findWork(work, resolveProjectRoot());
+  if (judgment && !judgedSince(judgment)) {
+    fail([
+      `team finish: the parts the squads delivered were not judged yet. Nothing was sent.`,
+      `Run \`nrv work judge ${work} --request-file ${path.join(folder, "brief.md")}\`, then this again.`,
+    ].join("\n"));
+  }
   const { c, file } = writeTeamCost(spec, folder);
   const text = [
     `${spec.display_name} delivered a project.`,
@@ -389,7 +400,7 @@ async function finish(project: string | undefined): Promise<void> {
     `Cost: ${usd(c.total_usd)} (hosts ${usd(c.sources.hermes + c.sources.openbot)}, engine ${usd(c.sources.engine)}), an estimate at list prices`,
   ].join("\n");
   const sent: Array<{ via: string; ok: boolean; note: string }> = [];
-  const desktop = showNotice(`Nirvana-OS: ${spec.display_name} delivered`, `${folder} · ${usd(c.total_usd)}`);
+  const desktop = showNotice(`Nirvana-OS: ${spec.display_name} delivered`, `${folder} · ${usd(c.total_usd)}`, folder);
   sent.push({ via: "desktop", ok: desktop === "shown", note: desktop === "shown" ? "shown" : desktop === "off" ? "off (notify.on_finish is false, or this is a test or nested run)" : "no notifier on this system" });
   if (spec.notify.hermes) {
     const r = hermesBinary() ? sendHermesMessage(spec.notify.hermes, text) : { ok: false, message: "the hermes command is not installed" };

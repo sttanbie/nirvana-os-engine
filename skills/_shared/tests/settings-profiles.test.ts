@@ -56,10 +56,18 @@ describe("the presets", () => {
     expect(getSettingSpec("review.runtime")!.default).toBe("other");
   });
 
-  test("balanced turns the judge on for text deliverables; economy keeps it off; max is unchanged", () => {
+  test("balanced turns the judge on for text deliverables; economy keeps it off; max reads and looks", () => {
     expect(profileValue("balanced", "quality_gate.judge_enabled")).toBe("reports");
     expect(profileValue("economy", "quality_gate.judge_enabled")).toBe("false");
-    expect(profileValue("max", "quality_gate.judge_enabled")).toBe("reports");
+    expect(profileValue("max", "quality_gate.judge_enabled")).toBe("true");
+  });
+
+  test("max and balanced leave the effort alone; economy asks for medium", () => {
+    // A pinned effort lowered a Codex set to xhigh to high on every run of a
+    // balanced install (0.19.35 and before): the effort is the person's own.
+    expect(profileValue("max", "execution.effort")).toBeUndefined();
+    expect(profileValue("balanced", "execution.effort")).toBeUndefined();
+    expect(profileValue("economy", "execution.effort")).toBe("medium");
   });
 
   test("the three profiles order from most to least context", () => {
@@ -87,6 +95,7 @@ describe("the profile layer", () => {
   test("a key the profile does not set keeps its own origin", () => {
     write(base.globalPath!, "execution:\n  profile: \"balanced\"\n");
     expect(resolveSetting("execution.max_dispatch_depth", base).source).toBe("default");
+    expect(resolveSetting("execution.effort", base)).toMatchObject({ value: "", source: "default" });
   });
 
   test("the profile outranks the engine defaults", () => {

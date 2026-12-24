@@ -34,7 +34,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
 import { parseArgs, EXIT, log, paths } from "../lib/bun-helpers.ts";
-import { ProjectService } from "../../harness/lib/control-plane/project-service.ts";
+import { ProjectService, type Project } from "../../harness/lib/control-plane/project-service.ts";
 import { globalStoreDir, isInvalidProjectRoot } from "../lib/project-root.js";
 import { openclawAgentFor, openclawBindCommand } from "../lib/openclaw.ts";
 import { detectOrca, orcaHostActive, orcaRegisterProject, orcaSetWorkspace, orcaStatus, resolveOrcaExecutable } from "../lib/orca.ts";
@@ -43,6 +43,7 @@ import { openMausBotAt, openMausBotAutoSetup, OMB_TOPIC_FILE } from "../lib/open
 import { openBotAgentAt, openBotAutoSetup, openBotInstructionFile } from "../lib/openbot.ts";
 import { resolveSetting } from "../lib/settings.ts";
 import { ensureClaudeDenyRules } from "../lib/claude-deny-rules.ts";
+import { writeProjectContract, type OrchestrationMode } from "../lib/project-contract.ts";
 import { applyBlueprint, prepareBlueprintInit, type BlueprintSource } from "../lib/blueprint.ts";
 
 const SKILLS_ROOT = process.env.NIRVANA_SKILLS_DIR
@@ -123,12 +124,6 @@ function copyFile(src: string, dst: string, overwrite = false) {
   return true;
 }
 
-/**
- * Append the contents of `src` to `dst` IF `dst` doesn't already contain
- * `marker`. Idempotent: re-running is a no-op when the marker is present.
- * If `dst` doesn't exist, it's created from scratch with just the snippet.
- * Preserves the user's pre-existing content untouched (we never overwrite).
- */
 const LEGACY_SCOPE_LINE = /^NIRVANA_SCOPE=\s*["']?(global|project|merge)["']?\s*$/m;
 
 /** The NIRVANA_SCOPE a project's .env declares (the pre-manifest home of the scope), or null. */
@@ -137,6 +132,9 @@ function readLegacyEnvScope(target: string): "global" | "project" | "merge" | nu
   catch { return null; }
 }
 
+/** A scope the .env really chose: the default there came with the file. */
+const chosenInEnv = (scope: ReturnType<typeof readLegacyEnvScope>) => (scope === "global" ? null : scope);
+
 /** Like readLegacyEnvScope, and removes the line: the manifest holds the scope from now on. */
 function takeLegacyEnvScope(target: string): "global" | "project" | "merge" | null {
   const value = readLegacyEnvScope(target);
@@ -144,31 +142,6 @@ function takeLegacyEnvScope(target: string): "global" | "project" | "merge" | nu
   const envPath = path.join(target, ".env");
   fs.writeFileSync(envPath, fs.readFileSync(envPath, "utf8").replace(/^NIRVANA_SCOPE=.*\n?/m, ""), "utf8");
   return value;
-}
-
-function appendWithMarker(src: string, dst: string, marker: string, label = "snippet"): boolean {
-  if (!fs.existsSync(src)) {
-    log.warn(`snippet missing: ${src}`);
-    return false;
-  }
-  const snippet = fs.readFileSync(src, "utf8");
-  if (fs.existsSync(dst)) {
-    const existing = fs.readFileSync(dst, "utf8");
-    if (existing.includes(marker)) {
-      log.info(`${label} already present: ${dst}`);
-      return false;
-    }
-    fs.appendFileSync(dst, snippet);
-    // Two different contracts used to log the same "appended writing contract"
-    // line, so one run printed it twice and the reader could not tell WHAT
-    // changed in their file. The label says which contract landed.
-    log.ok(`appended ${label} to ${dst}`);
-    return true;
-  }
-  ensureDir(path.dirname(dst));
-  fs.writeFileSync(dst, snippet, "utf8");
-  log.ok(`created ${dst} (${label} only — no base template)`);
-  return true;
 }
 
 /**
@@ -264,6 +237,9 @@ USAGE
                                    when the request names it, asks for a business, squad or
                                    mind-clone, or asks for another runtime
   bun init-project.ts <target_dir> --orchestrators=always     Nirvana is the default orchestrator for every artifact
+                                   Without --scope or --orchestrators the project follows what you
+                                   chose for every project: nrv config set library.scope <mode> --global,
+                                   nrv config set orchestrator.mode <mode> --global
   bun init-project.ts <target_dir> --with-skills      symlink .agents/skills → ~/.nirvana/skills
   bun init-project.ts <target_dir> --copy             embed a snapshot of all skills (portable)
   bun init-project.ts <target_dir> --link             re-run skill linking (no-op without --with-skills)
@@ -371,7 +347,7 @@ async function main() {
     const projectService = new ProjectService();
     // The manifest outranks a legacy .env scope, so the one in force is carried
     // into it; the .env itself stays untouched, as adoption promises.
-    const legacyScope = readLegacyEnvScope(dir);
+    const legacyScope = chosenInEnv(readLegacyEnvScope(dir));
     const plan = projectService.planAdoption({ projectRoot: dir, ...(legacyScope ? { scope: legacyScope } : {}) });
     const project = projectService.adopt({ projectRoot: dir, ...(legacyScope ? { scope: legacyScope } : {}) }, plan.plan_hash);
     log.ok(plan.creates.length
@@ -427,9 +403,9 @@ async function main() {
   const withSkills = !!flags["with-skills"] || useCopy;
   const scope = (flags["scope"] as string) || null;
   const force = !!flags.force;
-  let orchestrators = (flags["orchestrators"] as string) || null;
-  if (orchestrators && orchestrators !== "always" && orchestrators !== "on-demand") {
-    log.fail(`--orchestrators must be "always" or "on-demand" (got "${orchestrators}")`);
+  const askedMode = (flags["orchestrators"] as string) || null;
+  if (askedMode && askedMode !== "always" && askedMode !== "on-demand") {
+    log.fail(`--orchestrators must be "always" or "on-demand" (got "${askedMode}")`);
     process.exit(EXIT.INVALID_ARGS);
   }
 
@@ -454,6 +430,13 @@ async function main() {
 
   log.info(`Initializing Nirvana project at: ${target}`);
   ensureDir(target);
+  // The project's own choices: what this command asks for, else what was
+  // chosen in it before. With none, it follows every project's.
+  let existing: Project | undefined;
+  try { existing = new ProjectService().inspect(target).project; } catch { /* another format: refused below, where it is written */ }
+  const ownMode = (askedMode ?? (existing?.chosen?.includes("orchestration_mode") ? existing.orchestration_mode : null) ?? null) as "always" | "on-demand" | null;
+  const everyMode = resolveSetting("orchestrator.mode", { projectRoot: null }).value;
+  const orchestrators = ownMode ?? everyMode;
 
   if (!linkOnly) {
     copyFile(path.join(TEMPLATE_DIR, ".env.example"), path.join(target, ".env.example"), true);
@@ -470,135 +453,12 @@ async function main() {
     //      contract: Nirvana protocol, behavioral guidelines, etc.).
     //   2. Always append the writing-contract snippet ONLY if its marker isn't
     //      already present (idempotent). Pre-existing user rules are preserved.
-    const agentsTemplate = path.join(SKILLS_ROOT, "_shared", "templates", "AGENTS.md");
-    const writingContractSnippet = path.join(SKILLS_ROOT, "_shared", "templates", "writing-contract-snippet.md");
-    const onDemandSnippet = path.join(SKILLS_ROOT, "_shared", "templates", "on-demand-contract-snippet.md");
-    const WRITING_CONTRACT_MARKER = "<!-- nirvana-os:writing-contract:v2 -->";
-    const INVOCATION_CONTRACT_MARKER = "<!-- nirvana-os:invocation-contract:v4 -->";
-    // Markers of earlier contracts. A project initialised under one of them
-    // kept the old text forever: the marker check made init skip the file, so
-    // the fix that renamed the entry skill and added the discovery commands
-    // reached new projects only. The block under an older marker (up to the
-    // next nirvana-os marker, or the end of the file) is replaced by the
-    // current template; the user's own lines above it and the other contracts
-    // below it stay where they are. v4: the dependency section names the
-    // per-squad environments (~/.nirvana/envs/<squad>), not the shared store.
-    const MANAGED_BOUNDARY = /<!-- (?:nirvana-os:[a-z-]+:v\d+|\/nirvana-os:[a-z-]+) -->/;
-    const refreshManagedBlock = (dst: string, label: string, olderMarkers: string[], currentMarker: string, templatePath: string, endSentinel?: string): boolean => {
-      if (!fs.existsSync(dst) || !fs.existsSync(templatePath)) return false;
-      const existing = fs.readFileSync(dst, "utf8");
-      const old = olderMarkers.find((m) => existing.includes(m));
-      if (!old) return false;
-      const start = existing.indexOf(old);
-      const after = existing.slice(start + old.length);
-      // The block ends at the next nirvana-os marker, or at the old block's own
-      // last line when the caller names it (the writing contract has no marker
-      // after it, and lines the user added below it must survive), or at EOF.
-      // A blueprint's rules come after the engine's block, opening with
-      // `<!-- nirvana-os:blueprint:v1 -->`, so the engine's block stops there;
-      // a closing marker (`<!-- /nirvana-os:blueprint -->`) is a boundary too,
-      // so an engine block never runs past the end of another block.
-      const nextMarker = after.search(MANAGED_BOUNDARY);
-      const sentinelAt = endSentinel ? after.indexOf(endSentinel) : -1;
-      const candidates = [nextMarker >= 0 ? nextMarker : Infinity, sentinelAt >= 0 ? sentinelAt + endSentinel!.length : Infinity];
-      const cut = Math.min(...candidates);
-      const end = Number.isFinite(cut) ? start + old.length + cut : existing.length;
-      // A snippet may open with a separator (`---`) before its marker; the
-      // block replaced here starts at the marker, so drop that lead-in.
-      const template = fs.readFileSync(templatePath, "utf8").replace(/^[\s\S]*?(?=<!-- nirvana-os:)/, "").replace(/\s*$/, "\n");
-      let tail = existing.slice(end).replace(/^\s*/, "");
-      // A second copy of the old block (an earlier init appended one it did not
-      // recognise) goes with it: same bounds, same rule.
-      for (let guard = 0; guard < 8; guard++) {
-        const dupAt = tail.indexOf(old);
-        if (dupAt < 0) break;
-        const rest = tail.slice(dupAt + old.length);
-        const m2 = rest.search(MANAGED_BOUNDARY);
-        const s2 = endSentinel ? rest.indexOf(endSentinel) : -1;
-        const c2 = Math.min(m2 >= 0 ? m2 : Infinity, s2 >= 0 ? s2 + endSentinel!.length : Infinity);
-        const dupEnd = Number.isFinite(c2) ? dupAt + old.length + c2 : tail.length;
-        tail = (tail.slice(0, dupAt).replace(/\s*(---\s*)?$/, "\n") + tail.slice(dupEnd).replace(/^\s*/, "\n")).replace(/^\s*/, "");
-      }
-      fs.writeFileSync(dst, existing.slice(0, start) + template + (tail ? "\n" + tail : ""));
-      log.ok(`refreshed ${label} (${old.match(/v\d+/)![0]} → ${currentMarker.match(/v\d+/)![0]}): ${dst}`);
-      return true;
-    };
-    const refreshInvocationContract = (dst: string) =>
-      refreshManagedBlock(dst, "invocation contract", ["<!-- nirvana-os:invocation-contract:v1 -->", "<!-- nirvana-os:invocation-contract:v2 -->", "<!-- nirvana-os:invocation-contract:v3 -->"], INVOCATION_CONTRACT_MARKER, agentsTemplate);
-    const refreshWritingContract = (dst: string) =>
-      refreshManagedBlock(dst, "writing contract", ["<!-- nirvana-os:writing-contract:v1 -->"], WRITING_CONTRACT_MARKER, writingContractSnippet, "Gate flags = build fails. No auto-rewrite.");
-    // v4: a request that only names another runtime is handed to it as itself
-    // (`nrv exec --work`), and the agent carries on; v3 sent it to Nirvana.
-    const ON_DEMAND_MARKER = "<!-- nirvana-os:on-demand-contract:v4 -->";
-    const INVOCATION_MARKERS = ["<!-- nirvana-os:invocation-contract:v1 -->", "<!-- nirvana-os:invocation-contract:v2 -->", "<!-- nirvana-os:invocation-contract:v3 -->", INVOCATION_CONTRACT_MARKER];
-    const ON_DEMAND_MARKERS = ["<!-- nirvana-os:on-demand-contract:v1 -->", "<!-- nirvana-os:on-demand-contract:v2 -->", "<!-- nirvana-os:on-demand-contract:v3 -->", ON_DEMAND_MARKER];
-    // An on-demand note is the last block init appends, so it ends at its own
-    // last line: lines the user wrote after it (0.14's note included) are not
-    // part of it. The invocation contracts are followed by the writing contract.
-    const blockEnd = (marker: string): string | undefined =>
-      marker === ON_DEMAND_MARKERS[0] ? "`nrv glance`." : ON_DEMAND_MARKERS.includes(marker) ? "never invoke Nirvana again." : undefined;
-    /** The first older block found is replaced, as with one call over the list,
-     *  each with its own end. */
-    const refreshFirst = (dst: string, label: string, olderMarkers: string[], currentMarker: string, templatePath: string) => {
-      for (const m of olderMarkers) if (refreshManagedBlock(dst, label, [m], currentMarker, templatePath, blockEnd(m))) return;
-    };
-
-    // How Nirvana behaves in THIS project:
-    //
-    //   on-demand (default) → the agent works as it would without Nirvana and
-    //               reaches for it only when the request names Nirvana, asks
-    //               for a business, a squad or a mind-clone, or asks for work
-    //               on another runtime; instruction files carry one short note
-    //   always    → Nirvana is the default orchestrator: every concrete
-    //               artifact is dispatched (the full contract)
-    //
-    // Re-running init switches a project to the mode it is given, so a project
-    // that got "always" from the old default becomes on-demand unless
-    // --orchestrators=always is passed.
-    if (!orchestrators) orchestrators = "on-demand";
-    if (orchestrators === "on-demand") {
-      // Structure and global skills stay available; instruction files carry ONE
-      // short marked note (the on-demand contract). A full invocation contract
-      // an earlier init wrote is replaced by it, in place; the user's own lines
-      // and the writing contract stay.
-      for (const name of ["AGENTS.md", "CLAUDE.md", "GEMINI.md"]) {
-        const dst = path.join(target, name);
-        refreshFirst(dst, "on-demand contract", [...INVOCATION_MARKERS, ...ON_DEMAND_MARKERS.slice(0, -1)], ON_DEMAND_MARKER, onDemandSnippet);
-        appendWithMarker(onDemandSnippet, dst, ON_DEMAND_MARKER, "on-demand contract");
-      }
-    } else if (fs.existsSync(agentsTemplate)) {
-      for (const name of ["AGENTS.md", "CLAUDE.md", "GEMINI.md"]) {
-        const dst = path.join(target, name);
-        // An on-demand note becomes the full contract when the project opts in.
-        refreshFirst(dst, "invocation contract", ON_DEMAND_MARKERS, INVOCATION_CONTRACT_MARKER, agentsTemplate);
-        // Phase 0: a contract written by an earlier engine is brought to the
-        // current text, in place.
-        refreshInvocationContract(dst);
-        refreshWritingContract(dst);
-        // Phase 1: only copy the base if the file is absent (never overwrite
-        // pre-existing rules the user wrote).
-        if (!fs.existsSync(dst)) {
-          copyFile(agentsTemplate, dst, false);
-        } else {
-          // A pre-existing CLAUDE.md is the COMMON case, not the edge: people
-          // adopt Nirvana in projects they already have. Keeping the file and
-          // appending only the writing contract left exactly those users without
-          // the invocation contract — the part that tells the runtime to
-          // orchestrate at all. AGENTS.md got it, and Claude Code does not read
-          // AGENTS.md. The user ran init, saw "ok", and kept getting inline
-          // answers with no dispatch, no gate, no audit.
-          //
-          // So the invocation contract is appended too, under its own marker,
-          // with the user's rules untouched above it.
-          log.warn(`exists, kept: ${dst}`);
-          appendWithMarker(agentsTemplate, dst, INVOCATION_CONTRACT_MARKER, "invocation contract");
-        }
-        // Phase 2: append the writing contract (idempotent via marker).
-        appendWithMarker(writingContractSnippet, dst, WRITING_CONTRACT_MARKER, "writing contract");
-      }
-    } else {
-      log.warn(`AGENTS.md template missing: ${agentsTemplate} — skipping agent contract`);
-    }
+    // How Nirvana behaves in THIS project (--orchestrators, else the project's
+    // own choice, else orchestrator.mode, the one for every project). Re-running
+    // init switches a project to the mode it is given. A project that got
+    // "always" from the old default, which nobody chose there (`ownMode`),
+    // follows the one for every project again.
+    writeProjectContract(target, orchestrators as OrchestrationMode);
 
     // Claude Code deny rules for the project's dotenv files: `deny` applies
     // before the folder is trusted, to Read and to the shell alike. A layer,
@@ -715,22 +575,24 @@ async function main() {
     // in force moves into the manifest (an explicit --scope wins) and the line
     // leaves the .env, so the scope lives in one place.
     const legacyScope = takeLegacyEnvScope(target);
-    const wanted = (scope || legacyScope) as "global" | "project" | "merge" | null;
+    const wanted = (scope || chosenInEnv(legacyScope)) as "global" | "project" | "merge" | null;
     let project = projectService.create({
       projectRoot: target,
-      scope: wanted || "global",
-      orchestrationMode: orchestrators as "always" | "on-demand",
+      ...(wanted ? { scope: wanted } : {}),
+      ...(ownMode ? { orchestrationMode: ownMode } : {}),
     });
-    if (wanted && project.scope !== wanted) project = projectService.setScope(target, wanted);
-    if (project.orchestration_mode !== orchestrators) {
-      const was = project.orchestration_mode;
-      project = projectService.setOrchestrationMode(target, orchestrators as "always" | "on-demand");
+    if (wanted && !(project.scope === wanted && project.chosen?.includes("scope"))) project = projectService.setScope(target, wanted);
+    const was = project.orchestration_mode ?? orchestrators;
+    if (ownMode && !(was === ownMode && project.chosen?.includes("orchestration_mode"))) project = projectService.setOrchestrationMode(target, ownMode);
+    // "always" left by the old default, with nobody's choice behind it.
+    else if (!ownMode && project.orchestration_mode === "always") project = projectService.setOrchestrationMode(target, null);
+    if (was !== orchestrators) {
       log.ok(`orchestration: ${was} → ${orchestrators}` + (orchestrators === "on-demand"
         ? " (agents work as usual and use Nirvana only when the request asks for it; --orchestrators=always restores the old default)"
         : " (Nirvana is the default orchestrator here)"));
     }
     if (legacyScope) log.ok(`moved NIRVANA_SCOPE=${legacyScope} from .env into .nirvana/project.yaml`);
-    log.ok(`project manifest: ${path.join(target, ".nirvana", "project.yaml")} (${project.project_id}, scope ${project.scope})`);
+    log.ok(`project manifest: ${path.join(target, ".nirvana", "project.yaml")} (${project.project_id}, scope ${project.scope ?? `${resolveSetting("library.scope", { projectRoot: null }).value}, as every project`})`);
   }
 
   // Project overlays (e.g. Curated Project Standard — CPS v1.5): Local Brain

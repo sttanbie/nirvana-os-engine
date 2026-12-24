@@ -67,6 +67,68 @@ describe.skipIf(IS_WINDOWS)("nrv install — no SHELL in the environment (sandbo
   });
 });
 
+describe.skipIf(IS_WINDOWS)("nrv install — bash as the shell", () => {
+  const BASH = { SHELL: "/bin/bash" };
+  const BLOCK = '\n# nirvana-os: nrv on PATH\nexport PATH="$HOME/.local/bin:$PATH"\n';
+  /** A home as a Linux system makes it: ~/.profile reads ~/.bashrc, where programs add their folders. */
+  function linuxHome(): string {
+    const root = home();
+    writeFileSync(join(root, ".profile"), 'if [ -n "$BASH_VERSION" ]; then\n  [ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"\nfi\n', "utf8");
+    writeFileSync(join(root, ".bashrc"), 'export PATH="$HOME/.some-tool/bin:$PATH"\n', "utf8");
+    return root;
+  }
+  /** The PATH a login bash of that home has. */
+  const loginPath = (root: string) => spawnSync("bash", ["-lc", 'printf "%s" "$PATH"'], { env: { HOME: root, PATH: "/usr/bin:/bin" }, encoding: "utf8" }).stdout;
+
+  test("no ~/.bash_profile is made, so a login bash goes on reading ~/.profile and ~/.bashrc", () => {
+    const root = linuxHome();
+    expect(run([], root, BASH).code).toBe(0);
+    expect(existsSync(join(root, ".bash_profile"))).toBe(false);
+    expect(loginPath(root)).toContain(`${root}/.some-tool/bin`);
+    expect(loginPath(root)).toContain(`${root}/.local/bin`);
+  });
+
+  test("a ~/.bash_profile of the person's gets the line, and the uninstall takes it out", () => {
+    const root = linuxHome();
+    writeFileSync(join(root, ".bash_profile"), ". ~/.bashrc\n", "utf8");
+    expect(run([], root, BASH).code).toBe(0);
+    expect(readFileSync(join(root, ".bash_profile"), "utf8")).toBe(`. ~/.bashrc\n${BLOCK}`);
+    expect(run(["--uninstall"], root, BASH).code).toBe(0);
+    expect(readFileSync(join(root, ".bash_profile"), "utf8")).toBe(". ~/.bashrc\n");
+  });
+
+  test("the one an earlier version made goes away when it holds nothing else", () => {
+    const root = linuxHome();
+    writeFileSync(join(root, ".bash_profile"), BLOCK, "utf8");
+    expect(loginPath(root)).not.toContain(".some-tool");
+    const dry = run(["--dry"], root, BASH);
+    expect(dry.out).toContain("would remove the ~/.bash_profile an earlier version made");
+    expect(readFileSync(join(root, ".bash_profile"), "utf8")).toBe(BLOCK);
+    expect(run([], root, BASH).code).toBe(0);
+    expect(existsSync(join(root, ".bash_profile"))).toBe(false);
+    expect(loginPath(root)).toContain(`${root}/.some-tool/bin`);
+  });
+
+  test("one another program wrote in since keeps its lines and reads ~/.profile again", () => {
+    const root = linuxHome();
+    const added = `\n# Added by another installer\nexport PATH="${root}/.other/bin:$PATH"\n`;
+    writeFileSync(join(root, ".bash_profile"), BLOCK + added, "utf8");
+    // As on an update: nrv is already on PATH.
+    expect(run([], root, { ...BASH, PATH: `${join(root, ".local", "bin")}:${process.env.PATH}` }).code).toBe(0);
+    const kept = readFileSync(join(root, ".bash_profile"), "utf8");
+    expect(kept).toContain(added);
+    for (const folder of [".some-tool/bin", ".other/bin", ".local/bin"]) expect(loginPath(root), folder).toContain(`${root}/${folder}`);
+    // A second install changes nothing more.
+    expect(run([], root, BASH).code).toBe(0);
+    expect(readFileSync(join(root, ".bash_profile"), "utf8")).toBe(kept);
+    // One that reads ~/.bashrc by itself is the person's way, and stays as it is.
+    const own = `${BLOCK}. ~/.bashrc\n`;
+    writeFileSync(join(root, ".bash_profile"), own, "utf8");
+    expect(run([], root, BASH).code).toBe(0);
+    expect(readFileSync(join(root, ".bash_profile"), "utf8")).toBe(own);
+  });
+});
+
 describe.skipIf(IS_WINDOWS)("nrv install --uninstall — shell rc file (POSIX; Windows persists to the registry instead)", () => {
   test("removes exactly the PATH block it added, leaving every other byte identical", () => {
     const root = home();
@@ -208,12 +270,16 @@ describe("nrv install — Codex: hooks.json AND the trust record, symmetric on u
     expect(ours.hooks[0].command).toContain("audit-emit-from-hook.ts");
     expect(ours.hooks[0].command).toContain(" pre codex");
     expect(hooks.hooks.PostToolUse[0].hooks[0].command).toContain(" post codex");
+    const session = hooks.hooks.SessionStart[0];
+    expect(session.hooks[0].command).toContain('gemini-session-start.ts" --session codex');
+    expect(session.hooks[0].async).toBeUndefined(); // the model has to read its answer
 
     const state = readCodexHookState(join(codexDir, "config.toml"));
     const preKey = `${join(codexDir, "hooks.json")}:pre_tool_use:1:0`;
     const postKey = `${join(codexDir, "hooks.json")}:post_tool_use:0:0`;
     expect(state.get(preKey)?.trusted_hash).toBe(codexHookHash("PreToolUse", "Bash|apply_patch", ours.hooks[0]));
     expect(state.get(postKey)?.trusted_hash).toBe(codexHookHash("PostToolUse", "Bash|apply_patch", hooks.hooks.PostToolUse[0].hooks[0]));
+    expect(state.get(`${join(codexDir, "hooks.json")}:session_start:0:0`)?.trusted_hash).toBe(codexHookHash("SessionStart", undefined, session.hooks[0]));
     expect(readFileSync(join(codexDir, "config.toml"), "utf8").startsWith(configBefore.trimEnd())).toBe(true);
 
     const check = run(["--check"], root);
@@ -225,6 +291,7 @@ describe("nrv install — Codex: hooks.json AND the trust record, symmetric on u
     expect(after.hooks.PreToolUse.length).toBe(1);
     expect(after.hooks.PreToolUse[0].hooks[0].command).toBe("echo mine");
     expect(after.hooks.PostToolUse).toBeUndefined();
+    expect(after.hooks.SessionStart).toBeUndefined();
     expect(readCodexHookState(join(codexDir, "config.toml")).size).toBe(0);
     expect(readFileSync(join(codexDir, "config.toml"), "utf8").trim()).toBe(configBefore.trim());
   }, 60_000);
@@ -262,6 +329,7 @@ describe("nrv install — existing JSON settings are preserved", () => {
       expect(readFileSync(fileOf(root, parts), "utf8")).toBe(raw);
       const doc = JSON.parse(raw);
       if (name === "Antigravity") { expect(Object.keys(doc)).toEqual(["nirvana-os"]); continue; }
+      expect(doc.hooks.SessionStart[0].hooks[0].command).toContain('gemini-session-start.ts" --session claude-code');
       for (const groups of Object.values(doc.hooks) as any[]) {
         expect(groups.flatMap((group: any) => group.hooks)).toHaveLength(1);
       }

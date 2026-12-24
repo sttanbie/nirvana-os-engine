@@ -57,6 +57,12 @@ export interface SettingSpec<T extends SettingValue = SettingValue> {
    * with `why`.
    */
   retired?: Record<string, { to: T | null; why: string }>;
+  /**
+   * The project's own value lives in its manifest (`.nirvana/project.yaml`)
+   * under this name, not in its config.yaml: the manifest held it before there
+   * was a value for every project, and every reader goes there.
+   */
+  manifest?: "scope" | "orchestration_mode";
 }
 
 const TRUE_WORDS = new Set(["1", "true", "on", "yes"]);
@@ -148,6 +154,7 @@ function numberSetting(key: string, description: string, opts: Common & {
 function enumSetting<const O extends readonly [string, ...string[]]>(key: string, description: string, options: O, opts: Common & {
   default: O[number]; toEnv?: (value: O[number]) => string | null;
   retired?: Record<string, { to: O[number] | null; why: string }>;
+  manifest?: SettingSpec["manifest"];
 }): SettingSpec<O[number]> {
   return {
     key, kind: "enum", type: z.enum(options), default: opts.default, options,
@@ -156,6 +163,7 @@ function enumSetting<const O extends readonly [string, ...string[]]>(key: string
     ...(opts.fromEnv ? { fromEnv: opts.fromEnv } : {}),
     toEnv: opts.toEnv ?? ((value) => value),
     ...(opts.retired ? { retired: opts.retired } : {}),
+    ...(opts.manifest ? { manifest: opts.manifest } : {}),
   };
 }
 
@@ -211,6 +219,9 @@ export const SETTINGS = {
     "Where the judge's contract comes from: brief = brief-conformance only (today's default); capability = brief-conformance plus the declared acceptance[].",
     ["brief", "capability"], { default: "brief", env: "NIRVANA_GAUNTLET_REQUIREMENTS_SOURCE" }),
 
+  "delivery.check": booleanSetting("delivery.check",
+    "Checks a delivery before it reaches the person: the second review, the verification, the quality gate with its judge, and the corrections they ask for. false = what the worker returned goes out as it is; only the value of a secret this machine holds still withholds it.",
+    { default: true, env: "NIRVANA_DELIVERY_CHECK" }),
   "delivery.produces_to_rubric": booleanSetting("delivery.produces_to_rubric",
     "Passes the target's produces[] to the quality gate's rubric selector, so a research report is judged by the research rubric; a produces entry with no rubric falls back to inference by file extension. false = the judge uses only the rubric inferred from the extension.",
     { default: true, env: "NIRVANA_PRODUCES_TO_RUBRIC" }),
@@ -228,7 +239,7 @@ export const SETTINGS = {
     { default: 0.7, env: "NIRVANA_DECISION_MIN_CONFIDENCE", type: z.number().min(0).max(1), expects: "number between 0 and 1" }),
 
   "execution.default_runtime": stringSetting("execution.default_runtime",
-    "Runtime used when the session is not identified; empty = first one available on PATH.",
+    "Runtime used when the session is not identified, by a run and by the quality gate's judge; empty = first one available on PATH.",
     { env: "NIRVANA_DEFAULT_RUNTIME", type: z.string().regex(/^[A-Za-z0-9._-]*$/), expects: "runtime name (claude-code, codex, antigravity-cli, ...) or empty" }),
   // Empty is the default, and empty means PASS NOTHING: the child CLI uses what
   // its own configuration says, which is the user's default. Dispatching codex
@@ -238,7 +249,7 @@ export const SETTINGS = {
     "Model pinned on Nirvana spawns (--model); empty (default) = specify nothing and the CLI uses the user's default.",
     { env: "NIRVANA_MODEL", expects: "model id or alias (opus, sonnet, haiku, fable, ...) or empty" }),
   "execution.effort": stringSetting("execution.effort",
-    "Effort pinned on Nirvana spawns; empty (default) = specify nothing and the CLI uses the user's default.",
+    "Effort pinned on Nirvana spawns; empty (default) = a worker on the runtime of the session that started it takes that session's effort (Claude Code, Codex), else nothing is specified and the CLI uses the user's default.",
     { env: "NIRVANA_EFFORT", expects: "low | medium | high | xhigh | max or empty" }),
   "execution.child_env": enumSetting("execution.child_env",
     "Environment a dispatched agent receives: inherit = the parent process's whole environment (local default); declared = only the system base, the NIRVANA_* scope, the credentials of the runtime about to run and the env_vars that installed squads declare (the nrv serve default).",
@@ -250,6 +261,21 @@ export const SETTINGS = {
   "execution.max_dispatch_depth": numberSetting("execution.max_dispatch_depth",
     "Maximum depth of a chain of agents dispatching agents; 0 = unlimited. The default 4 covers both topologies: in the terminal, business (1), seat (2) and the squad used by the seat (3); in Glance the maestro is itself a child, so everything moves down one level and the squad sits at 4.",
     { default: 4, type: nonNegativeInt, env: "NIRVANA_MAX_DISPATCH_DEPTH", expects: "integer >= 0" }),
+  // A business, or a squad dispatched on its own, may ask another runtime for a
+  // piece of its work (harness/lib/runtime-calls.ts). The limits are a number of
+  // calls and a time, not dollars: only claude-code applies a spend ceiling.
+  "execution.runtime_calls": numberSetting("execution.runtime_calls",
+    "Calls to another runtime a running business or squad may make in one work, corrections included, when its brief does not say how many. 0 = none unless the brief declares them.",
+    { default: 10, type: nonNegativeInt, env: "NIRVANA_RUNTIME_CALLS", expects: "integer >= 0" }),
+  "execution.runtime_calls_max": numberSetting("execution.runtime_calls_max",
+    "The most calls to another runtime a brief may declare for one work (its `Runtime calls` line). 0 = no work calls another runtime.",
+    { default: 40, type: nonNegativeInt, env: "NIRVANA_RUNTIME_CALLS_MAX", expects: "integer >= 0" }),
+  "execution.runtime_calls_parallel": numberSetting("execution.runtime_calls_parallel",
+    "Calls to another runtime one work may have running at the same time.",
+    { default: 3, type: z.number().int().min(1), env: "NIRVANA_RUNTIME_CALLS_PARALLEL", expects: "integer >= 1" }),
+  "execution.runtime_call_timeout_min": numberSetting("execution.runtime_call_timeout_min",
+    "Minutes one call to another runtime may take before it is ended.",
+    { default: 10, type: z.number().positive(), env: "NIRVANA_RUNTIME_CALL_TIMEOUT_MIN", expects: "number > 0 (minutes, fractions allowed)" }),
   // The profile is a layer of defaults (profiles.ts), resolved between the
   // user's files and the engine defaults; `none` keeps the engine defaults.
   "execution.profile": enumSetting("execution.profile",
@@ -265,7 +291,7 @@ export const SETTINGS = {
   // profile, each an image the model reads. The user reviews the result and
   // asks for changes; only the max profile pays for it.
   "execution.visual_checks": booleanSetting("execution.visual_checks",
-    "Lets dispatched agents check their own visual work by rendering it: screenshots, capture passes across viewports, Lighthouse runs, reading images of their output. Off, they skip those steps even when a squad's workflow asks for them, and the user reviews the result. On in the max profile.",
+    "Lets dispatched agents check their own visual work by rendering it: screenshots, capture passes across viewports, Lighthouse runs, reading images of their output. Off, they skip those steps even when a squad's workflow asks for them: looking at the work is the judge's, once, when everything is ready (quality_gate.judge_enabled visual or true). Off in every profile.",
     { default: false, env: "NIRVANA_VISUAL_CHECKS", fromEnv: (raw) => parseBooleanWord(raw) ?? raw }),
   "execution.context_window": numberSetting("execution.context_window",
     "Context ceiling, in tokens, for the agents Nirvana dispatches: above it the runtime compacts the conversation. 0 = the runtime default. Applies to claude-code (CLAUDE_CODE_AUTO_COMPACT_WINDOW) and codex (model_auto_compact_token_limit).",
@@ -384,14 +410,25 @@ export const SETTINGS = {
     { default: 0, type: nonNegativeInt, expects: "integer >= 0 (tokens); 0 = no ceiling" }),
 
   "skills.select": enumSetting("skills.select",
-    "Which Agent Skills a dispatch brings besides the ones the request names: declared = only those its business or squad lists; fill = those, plus up to two from the catalog for the parts of the work none of them covers; top:N = the N best for the work, listed or not; off = none (a skill the request names still comes).",
-    ["declared", "fill", "top:1", "top:2", "top:3", "top:4", "top:5", "off"], { default: "fill", env: "NIRVANA_SKILLS_SELECT" }),
+    "Which Agent Skills a dispatch brings besides the ones the request names: auto = those its business or squad lists, plus every one Nirvana finds the work needs, however many; declared = only the listed ones; off = none (a skill the request names still comes).",
+    ["auto", "declared", "off"], {
+      default: "auto", env: "NIRVANA_SKILLS_SELECT",
+      retired: Object.fromEntries(["fill", "top:1", "top:2", "top:3", "top:4", "top:5"].map(old =>
+        [old, { to: "auto" as const, why: "the pick has no ceiling: every skill the work needs comes" }])),
+    }),
   "skills.source": enumSetting("skills.source",
     "Where a skill the engine picks on its own may come from: declared = nowhere, only the listed ones; catalog = your skill catalog; registry = the catalog, and skills.sh when nothing there fits (a few keywords are sent to skills.sh). A skill the request names is looked up on skills.sh whenever the catalog does not have it.",
     ["declared", "catalog", "registry"], { default: "catalog", env: "NIRVANA_SKILLS_SOURCE" }),
   "skills.trust": enumSetting("skills.trust",
     "The triage a skill the engine picks on its own must have: ok = no finding; review = findings to look at are accepted. A quarantined skill is never used unless released in the catalog; a skill the request names or a squad lists may have findings to look at.",
     ["ok", "review"], { default: "ok", env: "NIRVANA_SKILLS_TRUST" }),
+
+  "tools.browser": booleanSetting("tools.browser",
+    "Nirvana's web browser for every worker: Playwright CLI through `nrv browser`, attached with no question to the Chrome the person has open when it lets programs in, else to a Chrome profile kept for Nirvana, and installed on its first use. false (the default) = workers use the browser of the runtime they run on, as the person set it up there.",
+    { default: false, env: "NIRVANA_TOOLS_BROWSER" }),
+  "tools.computer": booleanSetting("tools.computer",
+    "Nirvana's computer use for every worker: the person's desktop apps through Open Computer Use and `nrv computer` (macOS 14+, Windows, Linux), with Accessibility and Screen Recording given once to its own app, and installed on its first use. false (the default) = workers use the computer use of the runtime they run on, if it has one.",
+    { default: false, env: "NIRVANA_TOOLS_COMPUTER" }),
 
   "host.orca": enumSetting("host.orca",
     "Orca host: auto = only inside an Orca terminal; on = whenever the app responds; off = never call Orca.",
@@ -417,8 +454,20 @@ export const SETTINGS = {
     }),
 
   "notify.on_finish": booleanSetting("notify.on_finish",
-    "Shows a desktop notification when `nrv dispatch` or `nrv revise` ends, naming the project, the final state and the deliverables folder; false turns it off.",
+    "Shows a desktop notification when `nrv dispatch` or `nrv revise` ends, naming the project, the final state and the deliverables folder, which a click opens on macOS; false turns it off.",
     { default: true, env: "NIRVANA_NOTIFY_ON_FINISH" }),
+  // What a project sees and how its agents reach Nirvana: the project's own
+  // choice is in its manifest, the one for every other project in the global
+  // config.yaml. Never pinned into a child: it may work in another project.
+  "library.scope": enumSetting("library.scope",
+    "Which library a project sees: global (default) = the businesses, squads and mind-clones of the user's library; project = only those in the project's own .nirvana folder; merge = both, the project's winning over one of the same name. A project's own choice is kept in its .nirvana/project.yaml (also `nrv init --scope`); a project with none follows the global one.",
+    ["global", "project", "merge"], {
+      default: "global", env: "NIRVANA_SCOPE", manifest: "scope", toEnv: () => null,
+      fromEnv: (raw) => (["global", "project", "merge"].includes(raw.toLowerCase()) ? raw.toLowerCase() : null),
+    }),
+  "orchestrator.mode": enumSetting("orchestrator.mode",
+    "When the agents working in a project use Nirvana: on-demand (default) = only when the request names Nirvana, or one of the user's businesses, squads or mind-clones; always = every concrete deliverable goes through it. A project's own choice is kept in its .nirvana/project.yaml (also `nrv init --orchestrators`); a project with none follows the global one. Claude Code, Codex and Antigravity are told the mode in force as a session starts; a project's own choice also rewrites the engine's note in its AGENTS.md, CLAUDE.md and GEMINI.md, for every other runtime.",
+    ["on-demand", "always"], { default: "on-demand", manifest: "orchestration_mode" }),
   "orchestrator.decisions": enumSetting("orchestrator.decisions",
     "Who settles an open point of a request: ask (default) = the orchestrator may ask the user what a professional default does not settle; auto = it asks nothing, decides every open point itself and reports each decision with its reason. Meant to be set per project.",
     ["ask", "auto"], { default: "ask", env: "NIRVANA_ORCHESTRATOR_DECISIONS" }),
@@ -445,28 +494,30 @@ export const SETTINGS = {
   "baselines.per_handoff_usd": numberSetting("baselines.per_handoff_usd",
     "Estimated cost per handoff.", { default: 0.05, type: nonNegative, expects: "number >= 0 (USD)" }),
 
-  // Three values, and the old two keep their meaning: `true` judges every gateable
-  // file, `false` keeps the offline heuristics only. `reports` (the default)
-  // judges the text deliverables (.md, .txt, .html), the reports and research
-  // whose content the heuristics cannot check against the brief, and leaves
-  // code, images and data files to their heuristic rubrics.
+  // How the judge looks at the finished work. `reports` (the default) reads the
+  // text deliverables (.md, .txt, .html), the reports and research whose content
+  // the heuristics cannot check against the brief, and leaves code, images and
+  // data files to their heuristic rubrics. `visual` looks at what a person sees:
+  // images, PDFs and pictures of each HTML page. `true` does both, on every
+  // gateable file. `false` keeps the offline heuristics only.
   "quality_gate.judge_enabled": {
     key: "quality_gate.judge_enabled", kind: "enum",
     // A YAML `true`/`false` written before this key had three values is still
     // valid and reads as the matching word, so every value has one spelling.
     // `off` is accepted as a spelling of `false`, the way the judge is turned off.
-    type: z.union([z.boolean(), z.enum(["reports", "true", "false", "off"])])
-      .transform((v) => (v === true ? "true" : v === false || v === "off" ? "false" : v)) as unknown as z.ZodType<"reports" | "true" | "false">,
-    default: "reports", options: ["reports", "true", "false"], scopes: ["global", "project"],
-    description: "Quality gate LLM judge, on the session's runtime: reports (default) = judges text deliverables (.md, .txt, .html) against the brief and leaves the rest to the heuristics; true = judges everything the gate covers; false = offline heuristics only. Secret-leak and file-validity checks run either way.",
-    expects: "reports | true | false", env: "NIRVANA_JUDGE_ENABLED", secret: false,
+    type: z.union([z.boolean(), z.enum(["reports", "visual", "true", "false", "off"])])
+      .transform((v) => (v === true ? "true" : v === false || v === "off" ? "false" : v)) as unknown as z.ZodType<"reports" | "visual" | "true" | "false">,
+    default: "reports", options: ["reports", "visual", "true", "false"], scopes: ["global", "project"],
+    description: "The LLM judge of the finished work, on the session's runtime (execution.default_runtime when there is no session; the run's with review.runtime same). It judges once, when every part is ready, against what was asked. reports (default) = reads the text deliverables (.md, .txt, .html); visual = looks at images, PDFs and pictures of each HTML page; true = reads and looks, on everything the gate covers; false = offline heuristics only. Secret-leak and file-validity checks run either way.",
+    expects: "reports | visual | true | false", env: "NIRVANA_JUDGE_ENABLED", secret: false,
     fromEnv: (raw) => {
-      if (raw.trim().toLowerCase() === "reports") return "reports";
+      const named = raw.trim().toLowerCase();
+      if (named === "reports" || named === "visual") return named;
       const word = parseBooleanWord(raw);
       return word === null ? raw : word ? "true" : "false";
     },
     toEnv: (value) => value,
-  } as SettingSpec<"reports" | "true" | "false">,
+  } as SettingSpec<"reports" | "visual" | "true" | "false">,
   "quality_gate.html_layout": booleanSetting("quality_gate.html_layout",
     "Renders HTML deliverables in a headless browser at 360, 390, 768 and 1440px and sends back a page that scrolls sideways or hides its heading under a fixed navigation. Needs a Chromium-family browser and puppeteer-core in the shared store; without them the check is skipped.",
     { default: true, env: "NIRVANA_HTML_LAYOUT", fromEnv: (raw) => parseBooleanWord(raw) ?? raw }),
@@ -494,7 +545,7 @@ export const SETTINGS = {
     "When a solo-mode delivery goes through review: always = always; rule = when the user asks, when the business manifest marks the delivery as sensitive or when the deterministic gate fails; on-request = only when the user asks or the gate fails; never = never.",
     ["always", "rule", "on-request", "never"], { default: "rule", env: "NIRVANA_REVIEW_POLICY" }),
   "review.runtime": enumSetting("review.runtime",
-    "Reviewer runtime: other (default) = another installed runtime that is not paused and that no NOT_USE_* rule vetoes for this brief, falling back to the session's own when there is none or when it fails; same = the runtime of the session. A different model misses different errors.",
+    "Reviewer runtime: other (default) = another installed runtime that is not paused and that no NOT_USE_* rule vetoes for this brief, falling back to the session's own when there is none or when it fails; same = the runtime of the session. A different model misses different errors. With same, the quality gate's judge also runs on the run's runtime.",
     ["other", "same"], { default: "other", env: "NIRVANA_REVIEW_RUNTIME" }),
   "review.max_rounds": numberSetting("review.max_rounds",
     "Fix rounds after a failed review; once exhausted, the delivery ships with _QA-RESERVATIONS.md.",

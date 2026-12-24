@@ -22,15 +22,34 @@
 // the audit (`x_revise_fresh_session`, with the reason). A route of several
 // squads has no single worker to continue and is refused (exit 4).
 //
+// A conversation that cannot go on gets the same fresh session, once: one the
+// runtime no longer knows, one past what its runtime will carry (agy's limit
+// on inline media, said by this resume or by the run's last attempt), or a
+// resume that ended within a minute without writing a file. Any other failure
+// is reported as it is, never run again blind. A fresh session is told the
+// files of the deliverables and work folders by path, with type and size,
+// never their content (revision-files.ts).
+//
+// A revision that changed no deliverable did not apply its change: nothing is
+// judged or delivered, `_STATUS.json` says state no_changes_applied with
+// `changed_files` empty, `_SUMMARY.md` says so at its top, and it exits 1.
+// Otherwise every `_STATUS.json` it writes lists the deliverables it changed
+// in `changed_files`.
+//
+// The delivery is kept as it was before the worker starts (delivery-versions.ts):
+// `nrv versions <project>` lists those versions and goes back to one.
+//
 // Usage:
 //   nrv revise <project_id> "<change request>"
 //   nrv revise --last [<business|squad|agent-x>] "<change>"   the newest run (of that worker)
 //   nrv revise <project_id> "<change>" --zip --max-budget=10 --timeout=20 --runtime=<rt>
+//   nrv revise <project_id> "<change>" --seat=<member>        to the member of the run's _TEAM.json whose work it is about
 //
 // Exit codes (SAME TABLE as dispatch.ts — BREAKING, see CHANGELOG):
 //   0 = revised + DELIVERED (gate pass, or with reservations for findings
 //       that are not serious)
-//   1 = failed (runtime error, or no verifiable deliverable on disk)
+//   1 = failed (runtime error, no verifiable deliverable on disk, or no
+//       deliverable changed: state no_changes_applied)
 //   2 = delivery WITHHELD — a serious finding after the corrections (in the
 //       supervisor's sweep, any gate failure)
 //   3 = delivery INDETERMINATE — zero gateable artifacts; nothing was judged
@@ -49,11 +68,15 @@ import { spawnSync } from "node:child_process";
 import { runtimeAvailable, AUTONOMOUS_DIRECTIVE, type Runtime } from "../lib/host-agent-driver.ts";
 import { onLedgerStall } from "../../_shared/lib/host-agent-driver.ts";
 import { reportStall, STALLED_EXIT } from "../lib/stall-guard.ts";
+import { patchPart, saveSession, type SessionPart } from "../lib/work-record.ts";
 import { findRunSessions, latestRunSession, runRoots as projectRunRoots, type RunSessionFile } from "../lib/run-session.ts";
-import { looksLikeMissingSession } from "../../_shared/lib/session-capture.ts";
+import { looksLikeMissingSession, looksLikeSaturatedSession } from "../../_shared/lib/session-capture.ts";
 import { detectExecutionRuntime } from "../lib/control-plane/execution-runner.ts";
-import { GATE_FINDINGS_FILE } from "../lib/delivery-pipeline.ts";
+import { GATE_FINDINGS_FILE, NO_CHANGES_APPLIED, STATUS_FILE, writeDeliveryStatus } from "../lib/delivery-pipeline.ts";
+import { changedFiles, clearRevisionNote, deliverablePaths, fileLines, snapshotFiles, SUMMARY_FILE, writeRevisionNote } from "../lib/revision-files.ts";
+import { quotaStop } from "../lib/quota-detector.ts";
 import { sealChangeLines } from "../lib/delivery-seal.ts";
+import { keepVersion, listVersions } from "../lib/delivery-versions.ts";
 import { resolveEntityDir } from "../../_shared/lib/entity-resource-map.ts";
 import { resolveCascadeRoot } from "../lib/cascade.ts";
 import { formatRulesForDirective, loadRuntimeRules } from "../lib/runtime-rules.ts";
@@ -62,24 +85,28 @@ import { recurringFindingsDirective } from "../lib/entity-performance.ts";
 import { paths } from "../../_shared/lib/bun-helpers.ts";
 import { runWithCascade } from "../lib/cascade-runner.ts";
 import { squadRunEnv } from "../../_shared/lib/squad-env.ts";
-import { soloDirective } from "../lib/business-solo.ts";
+import { claimsContract, soloDirective } from "../lib/business-solo.ts";
 import { runDelivery, deliverAfterRuntimeError, type DeliveryArgs, type DeliveryResult } from "../lib/delivery-pipeline.ts";
 import * as runLedger from "../lib/run-ledger.ts";
 import type { DispatchRole } from "../../_shared/lib/dispatch-depth.ts";
 import { loadHarnessConfig } from "../lib/harness-config.ts";
 import { harnessLogsDir } from "../../_shared/lib/log-paths.ts";
 import { scopeGuard } from "../../_shared/lib/scope-guard.ts";
+import { isRunFolder, readRoster, seatInstructions, startSeat } from "../../_shared/lib/run-seat.ts";
 import { stamp } from "../../_shared/lib/audit-provenance.ts";
 import { briefWorkDirs, workElsewhereRule } from "../../_shared/lib/brief-work-dirs.ts";
-import { briefWithRequest } from "../lib/work-brief.ts";
+import { currentBrief } from "../../_shared/lib/run-messages.ts";
+import { briefWithRequest, doneWhenCriteria } from "../lib/work-brief.ts";
 import { briefWithRevisions, readRevisions, recordRevision } from "../lib/owner-revisions.ts";
 import { returnHandoffLines } from "../lib/return-handoff.ts";
+import { holdHostForRun } from "../lib/host-session.ts";
 import { notifyFinish } from "../lib/finish-notice.ts";
 import { createJob, finishJob, JOB_ID_RE, noteJob, openJobStore, stateFromExit } from "../../_shared/lib/job-store.ts";
 import { JOB_ID_ENV } from "../lib/job-launch.ts";
 import { RUN_MODELS_ENV } from "../../_shared/lib/system-model.ts";
-import { removeCopiesOnExit, restoreRunSkills } from "../lib/run-skills.ts";
+import { closeSkillsOnExit, planRunSkills, restoreRunSkills, skillsPolicy, toPin } from "../lib/run-skills.ts";
 import { proposeLessons } from "../lib/seat-lessons.ts";
+import { callTerms, declaredCalls, runtimeCallsDirective } from "../lib/runtime-calls.ts";
 import { seatsThatWorked } from "../../businesses/scripts/verify-deliverable.ts";
 
 const ANSI = { reset: "\x1b[0m", bold: "\x1b[1m", dim: "\x1b[2m", green: "\x1b[32m", red: "\x1b[31m", yellow: "\x1b[33m", cyan: "\x1b[36m", lime: "\x1b[38;5;154m" };
@@ -105,6 +132,9 @@ const reviseJob = (() => {
     return rec;
   } catch { return null; }
 })();
+// What the revision opens on this computer (Docker Desktop, containers) is closed
+// when the last run that overlaps it ends.
+holdHostForRun();
 
 function arg(name: string): string | undefined {
   const eq = process.argv.find(a => a.startsWith(`${name}=`));
@@ -116,7 +146,7 @@ function arg(name: string): string | undefined {
 
 const SKILLS = process.env.NIRVANA_SKILLS_DIR || (fs.existsSync(path.join(os.homedir(), ".nirvana", "skills")) ? path.join(os.homedir(), ".nirvana", "skills") : path.join(os.homedir(), ".claude", "skills"));
 // Skip space-form value-flag values so they aren't mistaken for positionals.
-const VALUE_FLAGS = new Set(["--max-budget", "--timeout", "--runtime"]);
+const VALUE_FLAGS = new Set(["--max-budget", "--timeout", "--runtime", "--skill", "--skills", "--seat"]);
 const positional: string[] = [];
 {
   const argv = process.argv.slice(2);
@@ -133,11 +163,17 @@ const lastPick = wantLast
   ? latestRunSession({ target: positional.length >= 2 ? positional[0] : null })
   : null;
 const projectId = wantLast ? lastPick?.projectId : positional[0];
-const change = wantLast ? positional[positional.length - 1] : positional[1];
+// A correction the judgment of a whole work asks for (scripts/work.ts): the
+// session by its file, since the parts of one plan share a run folder, and the
+// request by its file, since it can be long.
+const correctionSession = arg("--session-file");
+const changeFile = arg("--change-file");
+const correcting = !!changeFile;
+const change = changeFile ? fs.readFileSync(changeFile, "utf8").trim() : wantLast ? positional[positional.length - 1] : positional[1];
 const runtimeFlag = arg("--runtime");
 const wantZip = process.argv.includes("--zip");
 // Default = full trust (same criterion as dispatch.ts). --safe opts into restricted.
-const yolo = !process.argv.includes("--safe");
+let yolo = !process.argv.includes("--safe");
 const maxBudget = arg("--max-budget");
 const timeoutMin = arg("--timeout");
 
@@ -147,7 +183,7 @@ if (wantLast && !lastPick && change) {
   process.exit(4);
 }
 if (!projectId || !change) {
-  console.error('Usage: nrv revise <project_id> "<change>" [--zip] [--max-budget=<usd>] [--timeout=<min>] [--runtime=<rt>] [--safe]');
+  console.error('Usage: nrv revise <project_id> "<change>" [--zip] [--max-budget=<usd>] [--timeout=<min>] [--runtime=<rt>] [--seat=<member>] [--skill <spec>] [--no-auto-skills] [--safe]');
   console.error('       nrv revise --last [<business|squad|agent-x>] "<change>"');
   process.exit(4);   // EXIT.INVALID_ARGS — 2 now means WITHHELD (see the table above)
 }
@@ -185,7 +221,9 @@ function findSessions(pid: string): RunSessionFile[] {
 const ledger = (() => {
   try {
     const handle = runLedger.openLedger();
-    return { handle, row: runLedger.findByTraceId(handle, projectId) };
+    // A part's own row: the runs of one plan share the trace, and the newest is another part's.
+    const own = correctionSession ? (JSON.parse(fs.readFileSync(correctionSession, "utf8")).part as SessionPart | undefined)?.run_id : null;
+    return { handle, row: own ? runLedger.getRun(handle, own) : runLedger.findByTraceId(handle, projectId) };
   } catch (e) {
     console.error(c("dim", `  (run ledger unavailable: ${(e as Error)?.message ?? e}; the revision is not tracked)`));
     return null;
@@ -231,7 +269,11 @@ function legacySession(pid: string): RunSessionFile | null {
   return null;
 }
 
-let sessions: RunSessionFile[] = findSessions(projectId);
+let sessions: RunSessionFile[] = correctionSession ? (() => {
+  const data = JSON.parse(fs.readFileSync(correctionSession, "utf8"));
+  const kind: RunSessionFile["kind"] = data.target_kind === "squad" || data.target_kind === "agent-x" ? data.target_kind : "business";
+  return [{ file: correctionSession, kind, slug: data.target_slug ?? data.business_slug ?? "agent-x" }];
+})() : findSessions(projectId);
 if (!sessions.length) {
   const legacy = legacySession(projectId);
   if (legacy) sessions = [legacy];
@@ -248,15 +290,30 @@ if (sessions.length > 1) {
 const { file: sessionFile, kind } = sessions[0];
 const legacyData = (sessions[0] as RunSessionFile & { legacy?: Record<string, unknown> }).legacy;
 const session: Record<string, any> = legacyData ? { ...legacyData } : JSON.parse(fs.readFileSync(sessionFile, "utf8"));
+// The larger work this run did one part of, when it did: the revision gets the
+// automatic checks, and the judgment is the work's (`nrv work judge`).
+const part = session.part as SessionPart | undefined;
 const meta: Record<string, unknown> = ledger?.row?.meta ?? {};
+const partOf = part?.work ?? (typeof meta.part_of === "string" ? meta.part_of : null);
 const metaStr = (key: string): string | null => {
   const v = meta[key] ?? session[key];
   return typeof v === "string" && v ? v : null;
 };
+// `--seat <member>`: the change is asked of one member of the run, the one whose work it is about. One session
+// plays them all, so it goes to that session, which starts the revision as that member, signed and measured as such.
+const seatFlag = arg("--seat");
+const roster = isRunFolder(session.workspace) ? readRoster(session.workspace) : null;
+const seat = seatFlag ? roster?.find(m => m.id === seatFlag) ?? null : null;
+if (seatFlag && !seat) {
+  console.error(c("red", roster ? `✗ --seat: '${seatFlag}' is not a member of this run; its members: ${roster.map(m => m.id).join(", ")}.` : `✗ --seat: the run '${projectId}' keeps no list of its members. Ask for the change without it.`));
+  process.exit(4);
+}
 // The runtime that owns the session: the conversation can be resumed only
 // there. The ledger's runtime is the fallback for a session that never named one.
 const sessionRuntime = ((session.runtime as string) || ledger?.row?.runtime || "") as Runtime;
 const sessionId = session.session_id as string | null;
+// A run that was restricted stays restricted: a correction is not a way out of it.
+if (session.safe === true) yolo = false;
 // The model the run was started with goes on with its revisions, on its runtime only.
 if (session.run_models && typeof session.run_models === "object" && !process.env[RUN_MODELS_ENV]) {
   process.env[RUN_MODELS_ENV] = JSON.stringify(session.run_models);
@@ -286,6 +343,10 @@ const pinned = ["flag", "brief"].includes(metaStr("runtime_source") ?? "") || !!
 //   runtime_changed     --runtime names another runtime than the session's
 //   runtime_unavailable the session's runtime is not installed, and nobody pinned it
 //   resume_failed       the runtime no longer knows the session (pruned, deleted)
+//   session_saturated   the session is past what its runtime will carry (agy's
+//                       inline media budget): the resume said so, or the run's
+//                       last attempt on it did, and then it is not resumed at all
+//   resume_no_work      the resume ended within EMPTY_RESUME_MS without writing a file
 let freshReason: string | null = legacyData ? "legacy_run" : !sessionId ? "no_session_id" : null;
 let rt: Runtime = sessionRuntime;
 if (runtimeFlag && runtimeFlag !== sessionRuntime) { rt = runtimeFlag as Runtime; freshReason ??= "runtime_changed"; }
@@ -294,22 +355,31 @@ if (!runtimeAvailable(rt) && !pinned) {
   const fallback = detectExecutionRuntime();
   if (fallback.available && fallback.runtime !== rt) { rt = fallback.runtime; freshReason ??= "runtime_unavailable"; }
 }
+if (looksLikeSaturatedSession(ledger?.row?.last_error) && (!ledger?.row?.session_id || ledger.row.session_id === sessionId)) freshReason ??= "session_saturated";
+/** A resume that ends this soon having written nothing did no work: in the
+ *  2026-12-15 runs a saturated agy conversation ended in under a minute, with
+ *  no tool call. */
+const EMPTY_RESUME_MS = 60_000;
 const FRESH_WHY: Record<string, string> = {
   legacy_run: "the run is from before runs recorded their session",
   no_session_id: `the ${kind} run's runtime${sessionRuntime ? ` (${sessionRuntime})` : ""} returned no session id`,
   runtime_changed: `--runtime ${runtimeFlag} is not the session's runtime (${sessionRuntime || "unknown"})`,
   runtime_unavailable: `the session's runtime (${sessionRuntime}) is not installed`,
   resume_failed: `${sessionRuntime} no longer knows session ${sessionId}`,
+  session_saturated: `${sessionRuntime} session ${sessionId} is past what the runtime will carry in one conversation`,
+  resume_no_work: `${sessionRuntime} resumed session ${sessionId} and it ended within ${EMPTY_RESUME_MS / 1000} s without writing a file`,
 };
 
+/** The run's own folder: two levels above businesses/<slug> or squads/<slug>,
+ *  one level above agent-x, unless the run recorded it. */
+const scaffoldRoot = metaStr("scaffold_root") ?? (kind === "agent-x" ? path.dirname(projDir) : path.resolve(projDir, "..", ".."));
+
 /** The brief the run answered: where the run recorded it, else the run's
- *  scaffold root (`<run>/brief.md`, two levels above businesses/<slug> or
- *  squads/<slug>; `<run>/brief-enriched.md`, one level above agent-x), else
- *  beside the session. Never the project root, which holds no brief. */
+ *  scaffold root (`<run>/brief.md`; `<run>/brief-enriched.md` for agent-x),
+ *  else beside the session. Never the project root, which holds no brief. */
 function readBrief(): string | null {
-  const scaffoldRoot = metaStr("scaffold_root") ?? (kind === "agent-x" ? path.dirname(projDir) : path.resolve(projDir, "..", ".."));
   const briefName = kind === "agent-x" ? "brief-enriched.md" : "brief.md";
-  for (const file of [metaStr("brief_path"), path.join(scaffoldRoot, briefName), path.join(projDir, "brief.md")]) {
+  for (const file of [part?.brief_file, metaStr("brief_path"), path.join(scaffoldRoot, briefName), path.join(projDir, "brief.md")]) {
     if (!file) continue;
     const text = readIfExists(file);
     if (text?.trim()) return text;
@@ -317,9 +387,14 @@ function readBrief(): string | null {
   return null;
 }
 const brief = readBrief();
+const revisionStarted = new Date();
 // The owner's revisions travel with the run: this one is recorded before the
 // worker starts, and the gate below judges against the brief plus all of them.
-recordRevision(projDir, change);
+// A correction of the judge's is not the owner's word, and is not kept as one.
+if (!correcting) recordRevision(projDir, change);
+// The note a revision that changed nothing left at the top of the summary
+// spoke of that revision, not of this one.
+clearRevisionNote(oroot);
 
 /** The squad's own folder, as squad-exec granted it to the run; none for a business or agent-x. */
 function squadDirs(): string[] {
@@ -341,7 +416,7 @@ function envSquads(): string[] {
 
 console.log("");
 console.log(c("lime", "▶") + c("bold", ` nrv revise — ${projectId} (${rt})`));
-if (freshReason) console.log(c("yellow", `  FRESH session: ${FRESH_WHY[freshReason]}. Seeded with the brief, the deliverables and the gate findings.`));
+if (freshReason) console.log(c("yellow", `  FRESH session: ${FRESH_WHY[freshReason]}. Seeded with the brief, the files by path and the gate findings.`));
 else console.log(c("dim", `  resume session: ${sessionId}`));
 
 if (!runtimeAvailable(rt)) {
@@ -389,6 +464,8 @@ const ledgerRun: { handle: runLedger.LedgerHandle; runId: string } | null = (() 
         dispatcher_pid: process.pid, dispatcher_started_at: runLedger.processStartedAt(process.pid) },
     });
     runLedger.markState(handle, fresh.run_id, "running");
+    // The part is being worked on again, under this attempt.
+    if (part) { part.run_id = fresh.run_id; patchPart(part.folder, part.id, { run_id: fresh.run_id, pid: process.pid }); saveSession(sessionFile, session); }
     return { handle, runId: fresh.run_id };
   } catch (e) {
     console.error(c("dim", `  (run ledger: ${(e as Error)?.message ?? e}; the revision is not tracked)`));
@@ -411,40 +488,91 @@ const solo = role === "solo";
 // The user's USE_* rules, as the dispatch handed them to the worker.
 // With them, what kept failing this entity's gate in its recent runs.
 // The run's skills come back at the same paths: the dispatch removed its copies when it ended.
-const revisionSkills = await restoreRunSkills(projectId!, { cwd: projectRoot || process.cwd() });
-if (revisionSkills.skills.length) removeCopiesOnExit(projectId!);
+// A person's change may need one the run did not have ("now add a voice-over"): the engine weighs the catalog again for
+// the change, and what it picks stays with the run. A correction of the judge, or a resume, only brings back what was there.
+let revisionSkills = await restoreRunSkills(projectId!, { cwd: projectRoot || process.cwd() });
+{
+  const requested = process.argv.flatMap((a, i, all) => (a.startsWith("--skill=") ? a.slice(8).split(",") : a === "--skill" && all[i + 1] ? all[i + 1]!.split(",") : [])).map(v => v.trim()).filter(Boolean);
+  let policy = skillsPolicy(null, projectRoot);
+  try { policy = skillsPolicy(process.argv.includes("--no-auto-skills") ? "declared" : arg("--skills") ?? null, projectRoot); } catch (e) { console.error(c("yellow", `⚠ ${(e as Error).message}; the revision goes on with the configured skills`)); }
+  if (!correcting && process.env.NRV_IN_SWEEP !== "1") {
+    revisionSkills = await planRunSkills({
+      projectId: projectId!, brief: change, requested, declared: [], already: revisionSkills, policy, runtime: rt,
+      cwd: projectRoot || process.cwd(), ...(maxBudget ? { maxBudgetUsd: Number(maxBudget) } : {}),
+    });
+  }
+  if (revisionSkills.skills.length || revisionSkills.considered.length) {
+    const ids = { trace_id: projectId, project_id: projectId, revision: true };
+    appendAudit({
+      event: "x_run_skills", ...ids, select: policy.select, source: policy.source, trust: policy.trust, skills: revisionSkills.skills.map(toPin),
+      considered: revisionSkills.considered, left_out: revisionSkills.considered.filter(k => !k.loaded), notes: revisionSkills.notes, cost_usd: revisionSkills.costUsd,
+    }, projectRoot);
+    closeSkillsOnExit(projectId!, revisionSkills.skills, used => appendAudit({ event: "x_run_skills_used", ...ids, ...used }, projectRoot));
+  }
+}
 for (const note of revisionSkills.notes) console.error(c("yellow", `⚠ skill: ${note}`));
 const rulesDirective = formatRulesForDirective(loadRuntimeRules(resolveCascadeRoot(projectRoot || process.cwd()))) + openBotSpecialistsDirective()
   + (kind === "business" || kind === "squad" ? await recurringFindingsDirective(kind, slug, { cwd: projectRoot || process.cwd() }) : "")
+  // The run's own balance of calls to other runtimes: the engine opened it with
+  // the run, and a revision uses what is left. Only the person's change can
+  // declare more (a `Runtime calls` line in it); a correction never does.
+  + (kind === "business" || kind === "squad"
+    ? runtimeCallsDirective({ folder: session.workspace || scaffoldRoot, project: projectId!, role: kind === "squad" ? "squad" : "solo", target: slug, runtime: rt,
+      terms: callTerms(!correcting && declaredCalls(change) ? change : brief ?? "", rt) })
+    : "")
   + (revisionSkills.directive ? `\n\n${revisionSkills.directive}` : "");
 // The folders the brief places the work in: a revision works there too, and
 // is never told to move that work under the outputs root.
 const workDirs = briefWorkDirs(brief, oroot);
+// The folders the revision works in, read before the worker starts and after
+// it ends (revision-files.ts). The run's own folder is the engine's (the
+// session, the revisions on record) and is left out.
+const watched = [oroot, ...workDirs];
+const watchOpts = { skip: [scaffoldRoot] };
+// A person's revision asks for a change. So does the supervisor's resume of a
+// revision (its row says what it revises); its resume of an interrupted
+// dispatch only asks the worker to finish, and finished work needs no change.
+const changeAsked = process.env.NRV_IN_SWEEP !== "1" || !!ledger?.row?.meta?.revision_of;
+// The brief's "Done when" items: a solo worker is told the exact _CLAIMS.json again.
+const criteria = doneWhenCriteria(brief ?? "");
 // What moved since the last approval: a person's own edits, or an input that
 // changed. The worker is told, so it neither overwrites the first nor builds on
 // a stale reading of the second.
 const sinceApproval = sealChangeLines(oroot);
 if (sinceApproval.length) appendAudit({ event: "x_revise_after_changes", trace_id: projectId, project_id: projectId, lines: sinceApproval.length - 1 }, projectRoot);
+/** The owner went back to an earlier version since the worker last wrote: what it remembers of the files is not what is there. */
+const wentBack = ((): string[] => {
+  const last = listVersions(projDir, oroot).at(-1);
+  return last?.before === "restore" ? [`The owner went back to an earlier version of the delivery (the one kept on ${listVersions(projDir, oroot).find((v) => v.n === last.restored)?.at ?? last.at}): the files on disk are that version, not what you last wrote. Read again the ones this change is about before you write them.`] : [];
+})();
+const memberWord = kind === "squad" ? "agent" : "seat";
 const revisePrompt = [
   "REVISION INSTRUCTION (same session: you have the full context of what you produced):",
   "",
   change,
   "",
+  ...(wentBack.length ? [...wentBack, ""] : []),
   ...(sinceApproval.length ? [...sinceApproval, ""] : []),
+  ...(seat ? [`The change is about what ${seat.name} (${seat.id}) did: work as that ${memberWord} again, by its file. It is already marked as the one at work; \`nrv seat ${seat.id} --now "<what you do now>"\` says it better, and \`nrv seat done --did "<what changed>"\` ends it, each in one short sentence in the language of the request. Another ${memberWord} comes in only when the change needs one.`, ""] : []),
   `Rewrite or update the deliverables in the places the brief names. ${workElsewhereRule(oroot, workDirs)}`,
   solo
-    ? `Then update ${path.join(oroot, "_SUMMARY.md")} and ${path.join(oroot, "_CLAIMS.json")} so they describe the revised delivery; each claim's evidence names a file that exists under ${oroot}${workDirs.length ? ` or under ${workDirs.join(", ")}` : ""}, never a file under _work/ or _review/ (run state does not count as proof).`
+    ? `Then update ${path.join(oroot, "_SUMMARY.md")} and ${path.join(oroot, "_CLAIMS.json")} so they describe the revised delivery; each claim's evidence names a file that exists under ${oroot}${workDirs.length ? ` or under ${workDirs.join(", ")}` : ""}, never a file under _work/ or _review/ (run state does not count as proof).${criteria.length ? ` _CLAIMS.json is ${claimsContract(criteria, [oroot, ...workDirs])}` : ""}`
     : `Then update ${path.join(oroot, "_SUMMARY.md")} so it describes the revised delivery.`,
   scopeGuard(),
   'Do not print a summary: deliver the updated files. Update the assumptions section ("## Assumptions" or its equivalent in the language of the deliverable) if anything changed.',
 ].join("\n");
 
 /** The prompt of a revision that cannot continue the conversation: what the
- *  original worker knew, rebuilt from disk, then the change. */
+ *  original worker knew, rebuilt from disk, then the change. Every file goes
+ *  by path, type and size, never by content: a prompt carrying the images a
+ *  run made is how a conversation outgrows its runtime. */
 function freshPrompt(reason: string): string {
   const findingsFile = path.join(oroot, GATE_FINDINGS_FILE);
   const findings = readIfExists(findingsFile)?.trim();
   const capped = findings && findings.length > 8000 ? `${findings.slice(-8000)}\n(older rounds cut; the whole file is ${findingsFile})` : findings;
+  const summaryFile = path.join(oroot, SUMMARY_FILE);
+  const summary = readIfExists(summaryFile)?.trim();
+  const lastSummary = summary && summary.length > 4000 ? `${summary.slice(0, 4000)}\n(cut; the whole summary is ${summaryFile})` : summary;
   return [
     `REVISION INSTRUCTION (NEW session: ${FRESH_WHY[reason] ?? reason}, so you do not have the conversation that produced this work).`,
     "",
@@ -453,7 +581,13 @@ function freshPrompt(reason: string): string {
     (brief?.trim() ? briefWithRequest(brief, { baseDirs: [projectRoot] }).trim() : "") || "(the run recorded no brief; the deliverables below are the whole record)",
     "",
     `The delivered work is in ${oroot}${workDirs.length ? ` and in ${workDirs.join(", ")}` : ""}. Read it before you change anything: it is the input of this revision, not a draft to redo. Change what the request below asks and keep the rest as it is.`,
+    "",
+    "Its files, by absolute path with type and size. Nothing of their content is in this message: open from disk the ones the change needs, and an image, a PDF or a video only when the change is about it.",
+    ...fileLines(snapshotFiles(watched, watchOpts), oroot),
+    ...(lastSummary ? ["", `What the run's summary said of that work (${summaryFile}):`, "", lastSummary] : []),
     ...(capped ? ["", `The quality gate's findings on that work (${findingsFile}):`, "", capped] : []),
+    // The one who did the work was told how to say who works; this session was not.
+    ...(roster && !seat ? ["", seatInstructions(memberWord)] : []),
     "",
     "The change requested:",
     "",
@@ -471,38 +605,69 @@ function auditFresh(reason: string): void {
 }
 if (freshReason) auditFresh(freshReason);
 
-const runRevision = (resume: string | undefined, prompt: string) => runWithCascade({
-  runtime: rt,
-  prompt,
-  cwd: projectRoot,
-  // A squad's own tree, granted again as the run granted it: its resource map
-  // names files under it, and claude-code and agy refuse an ungranted path.
-  addDirs: [projDir, oroot, ...workDirs, ...squadDirs()],
-  // The folder the session was started in (absent on runs from before runs
-  // had one): claude resumes a session only from its own folder.
-  workspace: session.workspace || undefined,
-  // The same squad packages and Python the run had, on the revision's child only.
-  env: squadRunEnv(envSquads()),
-  sessionId: resume,
-  appendSystemPrompt: solo ? soloDirective(rulesDirective) : AUTONOMOUS_DIRECTIVE + rulesDirective,
-  dispatchRole: role,
-  pinned,
-  maxBudgetUsd: maxBudget ? parseFloat(maxBudget) : undefined,
-  timeoutMs: timeoutMin ? parseInt(timeoutMin, 10) * 60 * 1000 : undefined,
-  yolo,
-  label: `revise ${projectId}`,
-  brief: brief ?? change, projectRoot, outputsRoot: oroot, taskHint: `revise ${projectId}`, projectId,
-  ...(ledgerRun ? { ledger: { runId: ledgerRun.runId, watchDir: oroot } } : {}),
-});
+/** What the member at work does, as the person reads it until the worker says it: the first line of the change. */
+const asked = change.split("\n").map(line => line.trim()).find(Boolean) ?? change;
+const runRevision = (resume: string | undefined, prompt: string) => {
+  if (seat) startSeat(session.workspace, seat.id, new Date(), { now: asked.length > 160 ? `${asked.slice(0, 157).trimEnd()}...` : asked });
+  return runWithCascade({
+    runtime: rt,
+    prompt,
+    cwd: projectRoot,
+    // A squad's own tree, granted again as the run granted it: its resource map
+    // names files under it, and claude-code and agy refuse an ungranted path.
+    addDirs: [projDir, oroot, ...workDirs, ...squadDirs()],
+    // The folder the session was started in (absent on runs from before runs
+    // had one): claude resumes a session only from its own folder.
+    workspace: session.workspace || undefined,
+    // The same squad packages and Python the run had, on the revision's child only.
+    env: squadRunEnv(envSquads()),
+    sessionId: resume,
+    appendSystemPrompt: solo ? soloDirective(rulesDirective) : AUTONOMOUS_DIRECTIVE + rulesDirective,
+    dispatchRole: role,
+    pinned,
+    maxBudgetUsd: maxBudget ? parseFloat(maxBudget) : undefined,
+    timeoutMs: timeoutMin ? parseInt(timeoutMin, 10) * 60 * 1000 : undefined,
+    yolo,
+    label: `revise ${projectId}`,
+    brief: brief ?? change, projectRoot, outputsRoot: oroot, taskHint: `revise ${projectId}`, projectId,
+    ...(ledgerRun ? { ledger: { runId: ledgerRun.runId, watchDir: oroot } } : {}),
+  });
+};
+/** Why a resumed revision runs once more, in a fresh seeded session, or null.
+ *  Only the signs that the conversation itself is what failed: the runtime no
+ *  longer knows it, it is past what the runtime will carry, or the resume
+ *  ended at once without writing a file. A spent quota, a model error or any
+ *  other failure is reported as it is: that turn was paid for, and running it
+ *  again blind is what the agy runner stopped doing (host-agent-driver.ts). */
+function freshRetryReason(r: ReturnType<typeof runRevision>, written: string[]): string | null {
+  const text = [r.error, r.stderr, r.result].filter(Boolean).join("\n");
+  if (!r.ok) return looksLikeMissingSession(text) ? "resume_failed" : looksLikeSaturatedSession(text) ? "session_saturated" : null;
+  return changeAsked && !written.length && r.durationMs < EMPTY_RESUME_MS ? "resume_no_work" : null;
+}
+
+const before = snapshotFiles(watched, watchOpts);
+// The delivery as it is now, before the change writes over it. A copy that cannot be made never holds the revision back: it is said.
+if (changeAsked) {
+  try {
+    const kept = keepVersion({ runDir: projDir, outputsRoot: oroot, snapshot: before, before: correcting ? "correction" : "revision", change });
+    if (kept) {
+      console.log(c("dim", `  version ${kept.n} kept (${kept.files.length} file(s)): nrv versions ${projectId}`));
+      appendAudit({ event: "x_version_kept", trace_id: projectId, project_id: projectId, target_kind: kind, target_slug: slug, version: kept.n, files: kept.files.length, left_out: kept.left_out.length }, projectRoot);
+      if (kept.left_out.length) console.error(c("yellow", `⚠ ${kept.left_out.length} file(s) not kept as they were: ${kept.left_out.slice(0, 3).map((f) => `${f.path} (${f.why})`).join("; ")}`));
+    } else if (before.files.size) console.error(c("yellow", "⚠ The delivery was not kept as it was: its folders hold too many files."));
+  } catch (e) {
+    console.error(c("yellow", `⚠ The delivery was not kept as it was: ${(e as Error)?.message ?? e}`));
+  }
+}
 let res = freshReason ? runRevision(undefined, freshPrompt(freshReason)) : runRevision(sessionId!, revisePrompt);
-// The runtime no longer knows the session: the change runs once more, in a
-// fresh seeded session, instead of failing. A spent quota or a model error is
-// not this, and is reported as it is.
-if (!freshReason && !res.ok && looksLikeMissingSession([res.error, res.stderr, res.result].filter(Boolean).join("\n"))) {
-  freshReason = "resume_failed";
-  console.error(c("yellow", `⚠ The session did not resume (${FRESH_WHY.resume_failed}): the revision runs in a FRESH session, seeded with the brief, the deliverables and the gate findings.`));
+let after = snapshotFiles(watched, watchOpts);
+const retryReason = freshReason ? null : freshRetryReason(res, changedFiles(before, after));
+if (retryReason) {
+  freshReason = retryReason;
+  console.error(c("yellow", `⚠ The session cannot go on (${FRESH_WHY[freshReason]}): the revision runs once more, in a FRESH session seeded with the brief, the files by path and the gate findings.`));
   auditFresh(freshReason);
   res = runRevision(undefined, freshPrompt(freshReason));
+  after = snapshotFiles(watched, watchOpts);
 }
 // A run that was not pinned may have been handed to another runtime; the
 // session it came back with belongs to that one.
@@ -513,8 +678,7 @@ const finalRuntime = (res.finalRuntime ?? rt) as Runtime;
 if ((res.sessionId && res.sessionId !== sessionId) || finalRuntime !== sessionRuntime) {
   if (res.sessionId) session.session_id = res.sessionId;
   session.runtime = finalRuntime;
-  fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
-  fs.writeFileSync(sessionFile, JSON.stringify(session, null, 2));
+  saveSession(sessionFile, session);
 }
 if (ledgerRun && res.sessionId) {
   try { runLedger.recordSession(ledgerRun.handle, ledgerRun.runId, res.sessionId); } catch { /* the session file has it */ }
@@ -554,6 +718,59 @@ const inSweep = process.env.NRV_IN_SWEEP === "1";
 const config = loadHarnessConfig();
 const zipWanted = Boolean(session.zip_path) || wantZip;
 
+/** The deliverables changed since the worker started, as `_STATUS.json` names
+ *  them: asked again when a status is written, so the corrections count too. */
+const changedNow = (): string[] => deliverablePaths(changedFiles(before, snapshotFiles(watched, watchOpts)), oroot);
+// The worker wrote no deliverable: the change it was asked for is not on disk.
+// A walk cut at its cap proves nothing either way, so it never says so.
+const noChanges = changeAsked && before.complete && after.complete && deliverablePaths(changedFiles(before, after), oroot).length === 0;
+
+/** The revision's row was closed under it (`nrv run-track stop`): that state stands. */
+function runClosed(): boolean {
+  if (!ledgerRun) return false;
+  try { const row = runLedger.getRun(ledgerRun.handle, ledgerRun.runId); return !!row && runLedger.isTerminal(row.state); } catch { return false; }
+}
+
+const oneLine = (text: string, max = 300): string => {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+};
+
+/** The revision changed no deliverable, so its change was not applied. Nothing
+ *  is judged: the gate would read the earlier files and the revision would
+ *  look done, which is how a resume that did nothing was reported as a
+ *  delivery on 2026-12-15. `_STATUS.json`, the top of `_SUMMARY.md`, the row
+ *  and the audit all say so, and the exit is 1. */
+function finishNoChanges(runtimeError: string | null): never {
+  const why = runtimeError ? `the worker's run failed (${oneLine(runtimeError)})` : "the worker ended without writing a deliverable";
+  console.log("");
+  console.log(c("red", `✗ No change applied: the revision changed no deliverable; ${why}.`));
+  console.log(c("dim", `  Nothing was judged or delivered. The files in ${oroot} are the earlier delivery's.`));
+  writeDeliveryStatus(oroot, { state: NO_CHANGES_APPLIED, gate: "skipped", serious: [], reservations: null, exit_code: 1, changed_files: [] });
+  // The part's summary is the person's: a correction that changed nothing is told by the judgment.
+  if (!correcting) writeRevisionNote(oroot, [
+    `> **No change applied.** The revision of ${new Date().toISOString()} asked: "${oneLine(change!)}".`,
+    `> No deliverable changed, so that change was not applied and nothing was judged or delivered: ${why}.`,
+    "> What follows is the summary of the earlier delivery.",
+  ]);
+  if (ledgerRun) {
+    try {
+      const { handle, runId } = ledgerRun;
+      const row = runLedger.getRun(handle, runId);
+      const metaPatch = { no_changes_applied: true, ...(runtimeError ? { runtime_errored: true } : {}) };
+      if (row?.state === "failed") runLedger.patchMeta(handle, runId, metaPatch);
+      else if (row && !runLedger.isTerminal(row.state)) runLedger.markState(handle, runId, "failed", { error: `the revision changed no deliverable${runtimeError ? `: ${runtimeError}` : ""}`, metaPatch });
+      runLedger.clearChildPid(handle, runId);
+    } catch (e) {
+      console.error(c("dim", `  (run ledger: ${(e as Error)?.message ?? e})`));
+    }
+  }
+  appendAudit({ event: "x_revise_no_changes", trace_id: projectId, project_id: projectId, business_slug: kind === "business" ? slug : null,
+    target_kind: kind, target_slug: slug, runtime: finalRuntime, session_id: res.sessionId ?? null, fresh_session: freshReason, error: runtimeError }, projectRoot);
+  if (!correcting) notifyFinish(projectId!, "no changes applied", oroot);
+  process.exit(1);
+}
+
 /** Re-export the zip. Hangs off afterGate, so a WITHHELD delivery never
  *  refreshes the artifact a user might ship. */
 function rezip(): string | null {
@@ -563,15 +780,17 @@ function rezip(): string | null {
   const z = spawnSync("bun", [exportScript, projectId, "--format=zip", "--deliverables-only", `--output=${out}`], { windowsHide: true, encoding: "utf8", stdio: "inherit" });
   if (z.status !== 0) return null;
   session.zip_path = out;
-  fs.writeFileSync(sessionFile!, JSON.stringify(session, null, 2));
+  saveSession(sessionFile, session);
   return out;
 }
 
 const deliveryArgs: DeliveryArgs = {
   // The run's own brief followed by the owner's revisions (newest wins): the
   // claims check reads its "Done when", and the judge grades against it. The
-  // change request stands in only when the run kept no brief.
-  brief: brief ? briefWithRevisions(brief, readRevisions(projDir)) : change,
+  // change request stands in only when the run kept no brief. What the person
+  // told the run while it worked stands under its revisions, and what they told
+  // this revision stands over them (run-messages.ts).
+  brief: currentBrief(session.workspace, brief ? briefWithRevisions(currentBrief(session.workspace, brief, { until: revisionStarted }), readRevisions(projDir)) : change, { since: revisionStarted }),
   outputsRoot: oroot,
   // The dispatch records its --manifest in session.json, so a revision keeps
   // the completeness proof instead of silently falling back to the disk scan.
@@ -601,8 +820,10 @@ const deliveryArgs: DeliveryArgs = {
   afterGate: () => ({ zipPath: rezip() }),
   onSession: (sid) => {
     session.session_id = sid;
-    fs.writeFileSync(sessionFile!, JSON.stringify(session, null, 2));
+    saveSession(sessionFile, session);
   },
+  changedFiles: changedNow,
+  ...(partOf ? { partOf } : {}),
   verifyScript: path.join(SKILLS, "businesses/scripts/verify-deliverable.ts"),
   gateScript: path.join(SKILLS, "harness/scripts/quality-gate.ts"),
   log: (l) => console.log(c("dim", l)),
@@ -616,7 +837,9 @@ function printOutcome(result: DeliveryResult): void {
     console.log(c("yellow", `⏸ Waiting on quota (exit ${result.exitCode}): ${result.quotaWait.hint}. Nothing more ran; nothing was delivered.`));
     console.log(c("dim", `  Resets: ${result.quotaWait.resetAt}${result.quotaWait.named ? "" : " (estimated)"}.`));
   } else if (result.state === "delivered") {
-    console.log(c("green", "✓ Revision applied and delivered."));
+    console.log(c("green", partOf && result.gateOutcome === "skipped"
+      ? `✓ Revision applied. Not judged: ${partOf} is judged once, whole.`
+      : "✓ Revision applied and delivered."));
   } else if (result.state === "delivered_with_reservations") {
     console.log(c("yellow", result.gateOutcome === "not_assessed"
       ? "✓ Revision applied and delivered WITH RESERVATIONS: the judge could not assess every file (not approved)."
@@ -633,9 +856,13 @@ function printOutcome(result: DeliveryResult): void {
     console.log(c("red", "✗ Revision with no verifiable deliverable."));
   }
   console.log(c("dim", `  Deliverables: ${oroot}`));
+  const changed = changedNow();
+  console.log(c("dim", `  Changed:      ${changed.length ? `${changed.slice(0, 10).join(", ")}${changed.length > 10 ? ` and ${changed.length - 10} more` : ""} (changed_files in ${STATUS_FILE})` : "no deliverable"}`));
   if (result.zipPath) console.log(c("dim", `  Zip:          ${result.zipPath}`));
   const finalState = result.stopped ? "stopped" : result.quotaWait ? "quota_wait" : result.state;
-  for (const line of returnHandoffLines(oroot, finalState, projectId)) console.log(line);
+  // The judgment that asked for a correction tells the person how the work ended.
+  if (correcting) return;
+  for (const line of returnHandoffLines(oroot, finalState, projectId, partOf)) console.log(line);
   notifyFinish(projectId!, finalState.replace(/_/g, " "), oroot, result.gateOutcome);
   proposeSeatLessons();
   console.log("");
@@ -651,7 +878,8 @@ function proposeSeatLessons(): void {
     if (!made.length) return;
     appendAudit({ event: "x_seat_lessons_proposed", trace_id: projectId, project_id: projectId, business_slug: kind === "business" ? slug : null,
       target_kind: kind, target_slug: slug, lessons: made.map((l) => ({ id: l.id, seat: l.seat, level: l.level })) }, projectRoot);
-    console.log(c("cyan", `  ${made.length} lesson(s) proposed for ${slug}'s seats; they apply after you accept them: nrv lessons list`));
+    const items = new Set(made.map((l) => `${l.revision}.${l.item}`)).size;
+    console.log(c("cyan", `  ${items} correction(s) kept. To find the lessons they hold for the next works: nrv lessons digest`));
   } catch (e) {
     console.error(c("dim", `  (seat lessons not proposed: ${(e as Error)?.message ?? e})`));
   }
@@ -664,13 +892,17 @@ if (!res.ok) {
   // A failed revision does NOT mean nothing changed on disk: the usual case is
   // a limit hit after the edits were written. Judge what exists instead of
   // abandoning it — same policy the dispatch path applies (deliverAfterRuntimeError).
-  // No artifacts -> the historical exit 1 stands.
+  // No artifacts -> the historical exit 1 stands. When nothing changed there is
+  // nothing new to judge: the change was not applied, unless a spent quota (it
+  // waits for the reset) or a stop (its state stands) says more.
+  if (noChanges && !quotaStop(runtimeError, finalRuntime) && !runClosed()) finishNoChanges(runtimeError);
   const outcome = deliverAfterRuntimeError({ ...deliveryArgs, runtimeError, errorContext: { revision: true } });
   if (!outcome.result) { notifyFinish(projectId!, "failed", oroot); process.exit(1); }
   printOutcome(outcome.result!);
   process.exit(outcome.exitCode);
 }
 
+if (noChanges && !runClosed()) finishNoChanges(null);
 const result = runDelivery(deliveryArgs);
 printOutcome(result);
 process.exit(result.exitCode);

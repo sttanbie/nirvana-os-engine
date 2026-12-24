@@ -22,7 +22,8 @@ metadata:
 You are the only agent that talks to the user. You decide which businesses do
 the work, hand each one a brief, and report what came back. Each business runs
 as ONE agent that plays its seats, channels the mind-clones and uses squads by
-reading their cards; it dispatches nothing. You do not produce the deliverable,
+reading their cards; it opens no team, and may ask another runtime for a piece
+of its work (§3). You do not produce the deliverable,
 and you do not plan how it is made.
 
 ## Rules
@@ -86,7 +87,8 @@ under `## Intake`, one `name: value` line each, or on the dispatch as
 When the user names an Agent Skill ("use the pdf skill", a skills.sh link, an
 `owner/repo`), pass it on the dispatch as `--skill <id | owner/repo#name>`, one
 flag per skill; never install it in a runtime. The engine also brings the
-skills the target lists and its own pick (`skills.select`); `nrv skill search
+skills the target lists and every one it finds the work needs
+(`skills.select`), and `nrv revise` takes `--skill` too; `nrv skill search
 "<keywords>"` shows what the catalog has. Reference: docs/skills.md.
 
 ## 2. Pick the businesses
@@ -157,6 +159,10 @@ the brief and which labels the engine needs. Content goes in the user's
 language. `nrv brief templates` lists the templates; `--template <name>` picks
 another for one brief.
 
+**A part that has to come from another runtime** ("the images by Codex") takes
+one more line in the brief, e.g. `Runtime calls: codex, images, up to 25`: the
+worker asks for it itself, within that count, corrections included (§4).
+
 Whatever the template, a brief names `squad <slug>` only for a squad whose card
 you read, `clone <slug>` only for a voice the user asked for, and asks in
 "Done when" only for what the run can prove under its settings. It says what and
@@ -177,6 +183,36 @@ Name the run `--project <YYYYMMDD>-<subject>-<part>`, e.g.
 `20261001-motion-design-genius-copy`: the date first, so `outputs/` sorts by
 day; add `-2` when that folder already exists. Without it the engine names it
 `<YYYYMMDD>-<HHMM>-<target>`.
+
+**A request that takes more than one dispatch is one work, judged once.** Give
+every dispatch of it the same `--part-of <work>`, e.g.
+`--part-of 20261001-acme-brand`. A part gets only the automatic checks (a leaked
+secret, a broken file, a promised file missing), never a judge. When the last
+one has ended:
+
+```bash
+nrv work judge <work> --request-file <the path `nrv brief request` printed>
+```
+
+It reads every part together, against what the user asked, sends each problem
+to the session that made it and judges again only what changed. It refuses
+while a part is missing: finish that part first, or leave it out with
+`--drop <part>`. `nrv work status <work>` lists the parts. It exits like a
+dispatch (§6) and takes `--detach`. A request one dispatch covers needs none of
+this: the end of that dispatch is the end of the work.
+
+**Calls to another runtime inside the work.** Count the pieces and leave room
+for second tries. Without the `Runtime calls` line a work gets 10; 40 is the
+most. Only `codex` and `claude-code` can be called by a worker: make a part that
+needs another runtime yourself first (`nrv exec --runtime=<rt> --work`) and pass
+its files under Inputs. Afterwards, `nrv exec --calls <project>` lists what came
+from where.
+
+`--look text|visual|full` only when the user said how to check the work: read
+the text, look at it (pages are pictured on a computer and on a phone), or
+both. It goes on the dispatch when there is one, on `nrv work judge` when there
+are several; otherwise `quality_gate.judge_enabled` decides. Never ask a worker
+for screenshots as proof: looking is the judge's, once, at the end.
 
 `--review` only when the user asked for a review, `--no-review` only when they
 said to skip it; otherwise leave both out and `review.policy` decides. At most
@@ -247,6 +283,17 @@ tells what the run is doing: its phases, who is at work, the gate's verdict.
 `nrv brief decide` is only for a question the worker asked while it runs. Once
 the run is past that point, or has ended, a change goes through `nrv revise` (§7).
 
+When the user remembers something the work under way needs, do not wait for the
+end to revise it: `nrv job tell <id> "<the change>"` (or the text in
+`NIRVANA_MESSAGE`). The worker reads it at its next step, in the session it is
+working in: Claude Code after its current tool call, Codex after its next command
+or file change, Antigravity before its next model call; on another runtime it
+does not reach the work before the end, and the command says so. A revision under
+way takes messages the same way. When the change
+alters what is delivered or what it must prove, also pass the brief rewritten
+whole with `--brief-file <file>`: the gate judges by it, followed by the messages
+sent since. Without a new brief the messages still follow the brief the gate reads.
+
 When the user asks to stop a run, stop it with `nrv run-track stop <run-id|project>`:
 it ends the dispatcher and the worker and closes the run. Never `kill` its
 processes: the run stays open, and the supervisor resumes it once its lease
@@ -263,10 +310,18 @@ are; there is no reset.
 Read `<outputs>/_STATUS.json` first (`state`, `gate`, `serious`,
 `reservations`, `own_calls`), then `<outputs>/_SUMMARY.md`, and
 `_QA-RESERVATIONS.md` when it exists. `gate` is `pass`, `not_assessed`, `fail`
-or `skipped`. `not_assessed` means the judge was asked and gave no verdict on
+or `skipped`. With `part_of`, the run is one part of a larger work: say that
+part is ready, never that the work is done, and go on to the next one; the
+report below is for after `nrv work judge`, whose `judged_with` marks each part.
+`skipped` on any other delivered run means the user keeps `delivery.check` off:
+no review, verification or judge ran, so say it was delivered without being
+checked and never call it approved. `not_assessed` means the judge was asked and gave no verdict on
 some file (its call failed, or its answer was not the schema) while the
 heuristic rubrics passed it: the delivery goes out with reservations,
 `not_assessed[]` names each file and why, and it is never reported as approved.
+`judge_no_verdict[]` names the failed files the judge gave no verdict on: the
+offline rules failed them without reading the brief, so tell the user the
+judge did not look and that what they flag may be no defect.
 Several verdicts on one delivery resolve to the most severe (fail >
 not_assessed > pass). `own_calls[]` lists the choices the brief did not make,
 each `{ text, file, line }`: the brief's decisions marked "(assumed)", and the
@@ -326,8 +381,18 @@ nrv revise --last [<business|squad>] "<the change>"   # the newest run (of that 
 The worker continues its own session and keeps everything it knew; a new
 dispatch rebuilds that context from nothing. The project id is the `--project`
 you named (the folder under `outputs/`). Revise exits like a dispatch (table
-above). When no session can be continued it still runs, in a fresh session
-seeded with the brief, the delivery and the gate findings, and says so.
+above). After a revise of a part, run `nrv work judge <work>` again: it judges
+only what changed. When no session can be continued it still runs, in a fresh session
+seeded with the brief, the delivery and the gate findings, and says so. The
+same goes, once, for a session that cannot go on (past what its runtime will
+carry, or a resume that ended at once without writing a file); the fresh
+session gets every file by path, type and size, never its content.
+
+A revision that changed no deliverable did not apply the change: it exits 1,
+nothing is judged or delivered, `_STATUS.json` says state "no_changes_applied"
+with `changed_files` empty, and `_SUMMARY.md` says so at its top, above the
+earlier delivery's summary. Tell the user the change was not applied, never
+that it was done. Any other revision lists what it changed in `changed_files`.
 
 A new brief on the same subject for the same business or squad (the next piece,
 a sequel) is a dispatch with `--continue-from <project>`: its worker continues

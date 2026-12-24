@@ -10,8 +10,9 @@ import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Database } from "bun:sqlite";
-import { cancelJob, createJob, finishJob, getJob, jobStoreFile, newJobId, noteJob, type Job } from "../../_shared/lib/job-store.ts";
+import { cancelJob, createJob, finishJob, getJob, JOB_ID_RE, jobStoreFile, newJobId, noteJob, openJobStore, stateFromExit, type Job } from "../../_shared/lib/job-store.ts";
 import { killProcessTree, pidAlive } from "./run-ledger.ts";
+import { releaseHostForJob } from "./host-session.ts";
 
 /** The variable a detached child reads to adopt the row its parent created. */
 export const JOB_ID_ENV = "NIRVANA_JOB_ID";
@@ -67,6 +68,27 @@ export function startDetachedJob(db: Database, init: DetachedJobInit): { ok: tru
   return { ok: true, job: getJob(db, id)! };
 }
 
+/** This process as the job its starter recorded (JOB_ID_ENV), when there is one:
+ *  the row says it runs, and how it ended on the way out. `outputs` is asked
+ *  for then: the folder whose `_STATUS.json` says the state. */
+export function adoptJob(command: string[], outputs: () => string | null, runDir?: string): string | null {
+  const id = process.env[JOB_ID_ENV];
+  delete process.env[JOB_ID_ENV];
+  if (!id || !JOB_ID_RE.test(id)) return null;
+  try {
+    const db = openJobStore();
+    createJob(db, { id, command, cwd: process.cwd(), pid: process.pid, detached: true });
+    if (runDir) noteJob(db, id, { run_dir: runDir });
+    process.on("exit", (code) => {
+      const dir = outputs();
+      let state: string | null = null;
+      if (dir) { try { state = JSON.parse(fs.readFileSync(path.join(dir, "_STATUS.json"), "utf8"))?.state ?? null; } catch { /* no status file */ } }
+      try { finishJob(db, id, { exit_code: code ?? 0, state: state ?? stateFromExit(code ?? 0), outputs_dir: dir }); } catch { /* the job then reads as lost */ }
+    });
+  } catch { /* no job store: the work runs, unrecorded */ }
+  return id;
+}
+
 /** End a running job: its processes (TERM, then KILL for the ones left), and
  *  its run in the ledger the way `nrv run-track stop` closes one, so the
  *  supervisor does not take the stopped run for a crash and resume it. */
@@ -79,6 +101,8 @@ export function endJob(db: Database, job: Job): { job: Job | null; cancelled: bo
     deadline = Date.now() + 2_000;
     while (ended.some(pidAlive) && Date.now() < deadline) Bun.sleepSync(100);
   });
+  // Its processes are gone: what the runs opened on this computer closes now when no other run is left.
+  if (r.cancelled && job.pid != null) releaseHostForJob(job.pid);
   if (r.cancelled && job.project) {
     spawnSync(process.execPath, [path.join(import.meta.dir, "..", "scripts", "run-track.ts"), "stop", job.project], {
       cwd: fs.existsSync(job.cwd) ? job.cwd : process.cwd(), stdio: "ignore", windowsHide: true, timeout: 30_000,

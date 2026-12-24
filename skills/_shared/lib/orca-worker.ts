@@ -33,10 +33,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
-import { contextWindowSetting, headlessClaudeEnv, LEDGER_DEFAULT_TIMEOUT_MS, SYNTHETIC_AGY_SID, type RunHeadlessOpts, type RunHeadlessResult, type Runtime } from "./host-agent-driver.ts"; // cycle is safe: used at call time only
+import { contextWindowSetting, headlessClaudeEnv, inheritedEffort, LEDGER_DEFAULT_TIMEOUT_MS, SYNTHETIC_AGY_SID, type RunHeadlessOpts, type RunHeadlessResult, type Runtime } from "./host-agent-driver.ts"; // cycle is safe: used at call time only
 import { agyConversationFor, claudeTranscriptUsage, codexSessionFor, findClaudeTranscript } from "./session-capture.ts";
 import { estimateCostUsd } from "../../harness/lib/cost-estimator.ts";
-import { childDepth, DEPTH_ENV, ROLE_ENV } from "./dispatch-depth.ts";
+import { childDepth, DEPTH_ENV, ROLE_ENV, underBusiness, UNDER_BUSINESS_ENV } from "./dispatch-depth.ts";
 import { orcaJson, orcaFire, orcaWorkersActive, orcaWorkspaceSelector } from "./orca.ts";
 import { isEffortLevel, resolvePinnedEffort, resolveSystemModel } from "./system-model.ts";
 import { codexConfigPath } from "./codex-hooks.ts";
@@ -260,7 +260,7 @@ export function interactiveArgv(opts: Pick<RunHeadlessOpts, "runtime" | "yolo" |
   if (model && opts.runtime === "codex" && !/^(gpt|o[0-9]|codex)/i.test(model)) model = null;
   let effort: string | null = null;
   try {
-    const wanted = (opts.effort ?? "").trim().toLowerCase() || resolvePinnedEffort() || "";
+    const wanted = (opts.effort ?? "").trim().toLowerCase() || resolvePinnedEffort() || inheritedEffort(opts.runtime) || "";
     // Only claude and codex have the concept; the others run at their own default.
     if (wanted && isEffortLevel(wanted) && (opts.runtime === "claude-code" || opts.runtime === "codex")) effort = wanted;
   } catch { effort = null; }
@@ -345,6 +345,7 @@ export function forwardedEnv(env: NodeJS.ProcessEnv = process.env, asRuntime?: s
 export function workerRoleEnv(opts: Pick<RunHeadlessOpts, "dispatchRole">, env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const out: Record<string, string> = { [DEPTH_ENV]: String(childDepth(env)) };
   if (opts.dispatchRole) out[ROLE_ENV] = opts.dispatchRole;
+  if (underBusiness(opts.dispatchRole)) out[UNDER_BUSINESS_ENV] = "1";
   return out;
 }
 

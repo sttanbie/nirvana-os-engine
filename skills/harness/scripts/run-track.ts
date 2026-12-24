@@ -60,9 +60,10 @@ import {
   killProcessTree, processStartedAt, workerPidAlive, dispatcherAlive, runProcesses, quotaWaitOf,
   AGENTIC_LEASE_SEC, type RunState, type RunRow,
 } from "../lib/run-ledger.ts";
-import { notifyDesktop } from "../lib/os-notify.ts";
+import { notifyDesktop, outputsRootOf } from "../lib/os-notify.ts";
 import { leaseLongExpired, stallNextSteps, STALLED_EXIT } from "../lib/stall-guard.ts";
 import { closeOrcaWorker, orcaWorkerOf } from "../../_shared/lib/orca.ts";
+import { endRunningCalls } from "../lib/runtime-calls.ts";
 
 const argv = process.argv.slice(2);
 const sub = argv[0];
@@ -311,7 +312,7 @@ try {
     // watching this terminal, so the END of the work has to travel to them.
     const label = { delivered: "delivered", withheld: "WITHHELD by the gate", failed: "FAILED" }[state] ?? state;
     const why = flag("error") ? ` — ${flag("error")}` : "";
-    notifyDesktop("Nirvana-OS", `${before.target_kind ?? "run"}/${before.target_slug ?? runId}: ${label}${why}`);
+    notifyDesktop("Nirvana-OS", `${before.target_kind ?? "run"}/${before.target_slug ?? runId}: ${label}${why}`, outputsRootOf(before));
     process.stdout.write(`${runId} → ${state}\n`);
     process.exit(0);
   }
@@ -363,6 +364,9 @@ try {
       }
       // The dispatcher may have closed the run itself on the way out.
       if (!isTerminal(getRun(handle, row.run_id)?.state ?? "abandoned")) abandon(handle, row.run_id, "stopped by the user");
+      // Its calls to other runtimes are jobs of their own, outside its tree.
+      const called = row.project_id ? endRunningCalls({ project: row.project_id }, "the run was stopped") : 0;
+      if (called) orcaNote += ` · ended ${called} call(s) to another runtime`;
       process.stdout.write(`${row.run_id} stopped${ended.length ? ` (ended ${ended.length} process(es): ${ended.join(", ")})` : " (no live process)"}${orcaNote}\n`);
       if (survivors.length) { warn(`pid ${survivors.join(", ")} still alive after SIGKILL; end it from the task manager`); stopFailed = true; }
     }

@@ -336,8 +336,8 @@ function recordedProfile(): string {
 }
 async function askProfile(): Promise<string> {
   console.log("\n[profile] How should Nirvana spend tokens? (change it later with: nrv config set execution.profile <name> --global)");
-  console.log("  1) max       highest quality and highest usage: xhigh effort, no context cap, every delivery reviewed, up to two correction rounds");
-  console.log("  2) balanced  recommended: high effort, 400k context cap, review when a rule asks for it");
+  console.log("  1) max       highest quality and highest usage: no context cap, every delivery reviewed, up to two correction rounds");
+  console.log("  2) balanced  recommended: 400k context cap, review when a rule asks for it");
   console.log("  3) economy   lowest usage: medium effort, 200k context cap, review only when requested");
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   return new Promise((done) => rl.question("Choose 1-3 [2]: ", (a) => {
@@ -399,7 +399,7 @@ if (chosenProfile && recordedProfile() !== chosenProfile && existsSync(join(SKIL
 }
 
 // 2. Overlay content — surface the REAL error if it fails (without it the customer is left blind).
-console.log(`[2/4] Installing pack '${slug}' content (businesses, squads, mind-clones and blueprints)...`);
+console.log(`[2/4] Installing pack '${slug}' content (businesses, squads, mind-clones, blueprints and chiefs of staff)...`);
 if (!existsSync(CONTENT)) {
   console.error(`    ✗ Content folder not found: ${CONTENT}`);
   console.error(`      The zip must be extracted IN FULL (the 'starter-pack/' folder sits next to this setup.ts).`);

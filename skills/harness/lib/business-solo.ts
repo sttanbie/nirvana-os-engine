@@ -9,9 +9,10 @@
 // One agent is the whole business: it reads the brief the orchestrator wrote
 // for it, plays the seats itself (opening a seat's file when it works as that
 // seat, a clone's persona when it writes in that voice), and uses a squad by
-// reading the squad's card and working as its agents. It opens nothing: no
-// subagent, no squad dispatch, no other business (the `solo` role has an empty
-// allowance). It works in phases with its state on disk, so a context ceiling
+// reading the squad's card and working as its agents. It opens no subagent, no
+// squad and no other business; the one thing the `solo` role may open is a
+// piece of its work asked of another runtime, counted against the work's quota
+// (runtime-calls.ts). It works in phases with its state on disk, so a context ceiling
 // costs nothing it has not already written down, and it ends with a one-page
 // summary for the orchestrator and claims for the reviewer.
 //
@@ -29,11 +30,11 @@ import { readEntityMemory } from "../../_shared/lib/entity-memory.ts";
 import { loadCloneRegistry, resolveClonePersona } from "../../_shared/lib/clone-resolver.ts";
 import { scopeGuard } from "../../_shared/lib/scope-guard.ts";
 import { runFolderOf } from "../../_shared/lib/run-workspace.ts";
-import { endSeat, writeTeam, type TeamMember } from "../../_shared/lib/run-seat.ts";
+import { endSeat, seatInstructions, writeTeam, type TeamMember } from "../../_shared/lib/run-seat.ts";
 import { writeSquadCards } from "../../_shared/lib/work-cards.ts";
 import { squadRunEnv } from "../../_shared/lib/squad-env.ts";
 import { findCloneForTask, type CloneHit } from "../../_shared/lib/clone-search.ts";
-import { parseWorkBrief, requestFile } from "./work-brief.ts";
+import { doneWhenCriteria, parseWorkBrief, requestFile, type Criterion } from "./work-brief.ts";
 import { altitudeWorkerLine, briefAltitude, type BriefAltitude } from "./brief-altitude.ts";
 import { missingVoiceNotice, selectVoices, unsettledVoiceNotice, voiceGate, voiceQuery, type VoiceRerank, type VoiceSelection } from "./clone-voices.ts";
 import { jevVoiceRerank } from "./jev-voice.ts";
@@ -148,6 +149,27 @@ export const summaryFileOf = (outputsRoot: string) => path.join(outputsRoot, "_S
 export const SUMMARY_HANDOFF_RULE = "Name every file by its full path. When the delivery must be run, installed, published or deployed to be used, add a `## Going live` section: the exact steps the user takes, and what you would need from them (an account, a credential, access) to do it for them. Add a `## Decisions made for you` section: every choice you made where the user could reasonably have wanted otherwise, one line each with what you decided, why, and the alternative you passed over. Omit either section when it would be empty.";
 export const claimsFileOf = (outputsRoot: string) => path.join(outputsRoot, "_CLAIMS.json");
 export const participationFile = (projectDir: string) => path.join(projectDir, "participation.json");
+
+/**
+ * What `_CLAIMS.json` holds when the brief has "Done when" items, as the worker
+ * and every correction are told it: the shape readClaims reads (solo-review.ts),
+ * the files apart from where in them the proof is. Told only "<file>:<lines>",
+ * a worker wrote "book.pdf:pages 1-80, ..." and the check looked for a file
+ * named "book.pdf:pages" (2026-12-15). `roots`: where a relative path
+ * resolves, the outputs root first, then the brief's work folders.
+ */
+export function claimsContract(criteria: readonly Criterion[], roots: readonly string[]): string {
+  const blocking = criteria.filter((c) => c.blocking).map((c) => c.id);
+  const others = roots.slice(1).map((r) => `\`${r}\``);
+  return [
+    `a JSON array with one entry per "Done when" item of the brief, in order (${criteria.map((c) => c.id).join(", ")}${blocking.length ? `; blocking: ${blocking.join(", ")}` : ""}):`,
+    '`[{"id": "d1", "files": ["<path>"], "locator": "<where in them>", "evidence": "<what they show>"}]`.',
+    `\`files\`: the deliverables that prove the item, each a path relative to \`${roots[0]}\`${others.length ? ` or to ${others.join(", ")}` : ""}, or absolute, with nothing after the file name.`,
+    '`locator` (optional): where in them, such as "pages 1-80", "L10-L40" or a heading.',
+    "`evidence`: what they show for the item.",
+    "A file under `_work/` or `_review/` is run state, never proof: cite the deliverable it checks.",
+  ].join(" ");
+}
 
 function listOf(v: unknown): string[] {
   if (v == null) return [];
@@ -417,6 +439,8 @@ export interface SoloExtras {
   promisedFiles?: PromisedFile[];
   /** The seats' accepted lessons from earlier corrections (seat-lessons.ts), as a prompt section. */
   seatLessons?: string;
+  /** The brief's "Done when" items: with any, the worker is told the exact `_CLAIMS.json` (claimsContract). */
+  criteria?: Criterion[];
 }
 
 /** One file a seat's acceptance criterion promises, as the worker is told about it. */
@@ -461,7 +485,7 @@ export function buildSoloPrompt(
 
   lines.push(
     "## Seats", "",
-    "Once the brief is read and you know the seats this request needs, run `nrv seat plan <slug> ...` with them in the order you expect, before you work as the first. Each time you start working as a seat, open its file and run `nrv seat <slug>`; to return to a seat later, run `nrv seat <slug>` again.",
+    seatInstructions("seat"),
     "",
   );
   for (const s of seats) {
@@ -550,7 +574,9 @@ export function buildSoloPrompt(
   lines.push("## When you finish", "", "Write these, then end your turn:", "");
   lines.push(
     `- \`${summaryFileOf(args.outputsRoot)}\`: one page at most. What you delivered and where, the decisions you took, what is still open. ${SUMMARY_HANDOFF_RULE} The orchestrator reads only this.`,
-    `- \`${claimsFileOf(args.outputsRoot)}\`: a JSON array with one entry per "Done when" item of the brief, in order: \`{"id": "d1", "evidence": "<file>:<lines>, <what it shows>"}\`. A file under \`_work/\` or \`_review/\` is run state, never proof.`,
+    extras.criteria?.length
+      ? `- \`${claimsFileOf(args.outputsRoot)}\`: ${claimsContract(extras.criteria, [args.outputsRoot])}`
+      : `- \`${claimsFileOf(args.outputsRoot)}\`: a JSON array with one entry per "Done when" item of the brief, in order: \`{"id": "d1", "evidence": "<file>:<lines>, <what it shows>"}\`. A file under \`_work/\` or \`_review/\` is run state, never proof.`,
     `- \`${participationFile(args.projectDir)}\` (outside the deliverables on purpose): \`{"seats": [{"seat": "<slug>", "files": ["<path>"]}], "squads": ["<slug>"], "clones": ["<slug>"]${toCreate.length ? `, "created_clones": [{"seat": "<slug>", "slug": "<card slug>", "file": "<card path>"}]` : ""}}\`, naming only what you actually used.`,
   );
   return lines.join("\n");
@@ -724,7 +750,7 @@ export function prepareBusinessSolo(args: BusinessSoloArgs): PreparedSolo {
   const prompt = buildSoloPrompt({ ...args, briefFile }, seats, memory.dirs, squadCards, voices, {
     memoryNewer: memory.newer, inputs, missingVoices, authorizedSquads: authorized, unsettledVoices, seatVoicesListed,
     altitude: briefAltitude({ cwd: args.projectRoot }), requestFile: userWords, promisedFiles: promisedFilesOf(args.bizDir),
-    seatLessons: seatLessonsSection(args.slug, seats.map((s) => s.slug)),
+    seatLessons: seatLessonsSection(args.slug, seats.map((s) => s.slug)), criteria: doneWhenCriteria(briefText),
   }) + "\n\n" + scopeGuard();
   fs.writeFileSync(path.join(args.projectDir, "solo-prompt.md"), prompt);
   // What the worker may touch: the run, the business, its voices, the squads
@@ -742,7 +768,7 @@ export function prepareBusinessSolo(args: BusinessSoloArgs): PreparedSolo {
   if (userWordsDir) dirs.push(userWordsDir);
   const workspace = runFolderOf(args.projectDir, args.projectRoot) ?? undefined;
   // Who is on the team, for whoever follows the run; the worker names the seat it works as.
-  if (workspace) writeTeam(workspace, seatRoster(seats));
+  if (workspace) writeTeam(workspace, seatRoster(seats), args.outputsRoot);
   // The packages and Python of the carded squads, reached through variables on
   // the worker's run (squad-env.ts squadRunEnv).
   const env = squadRunEnv(Object.keys(squadCards));
